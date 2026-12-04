@@ -1,12 +1,11 @@
 /**
  * Smart Quiz Parser: hỗ trợ nhập đề từ JSON, CSV, hoặc văn bản thuần (TXT).
- * Định dạng văn bản hỗ trợ:
- * Câu 1: Nội dung câu hỏi?
- * A. Đáp án 1
- * B. Đáp án 2
- * C. Đáp án 3
- * D. Đáp án 4
- * Đáp án: B
+ * Hỗ trợ 4 dạng câu hỏi chuẩn THPT 2025:
+ *  - mcq: Trắc nghiệm nhiều phương án (A, B, C, D)
+ *  - true_false: Đúng/Sai gồm các ý a), b), c), d)
+ *  - short_answer: Trả lời ngắn (so khớp đáp án chuẩn hóa)
+ *  - essay: Tự luận
+ * Hỗ trợ thêm: Phần (Section), Điểm, Hình (URL), Lời giải, và công thức LaTeX ($...$).
  */
 
 export function parseQuizContent(rawText, filename = '') {
@@ -39,7 +38,7 @@ function parseCsvQuiz(text) {
   for (let i = 1; i < lines.length; i++) {
     const cols = splitCsvRow(lines[i]);
     if (cols.length < 3) continue;
-    const [prompt, optA, optB, optC, optD, answerLetter, points] = cols;
+    const [prompt, optA, optB, optC, optD, answerLetter, points, explanation, imageUrl] = cols;
     const options = [optA, optB, optC, optD].filter((o) => o && o.trim() !== '');
     const letter = (answerLetter || 'A').trim().toUpperCase();
     const correctIndex = Math.max(0, ['A', 'B', 'C', 'D'].indexOf(letter));
@@ -50,7 +49,9 @@ function parseCsvQuiz(text) {
           prompt,
           options,
           correctIndex,
-          points: Number(points) || 1
+          points: Number(points) || 1,
+          explanation: explanation || '',
+          imageUrl: imageUrl || ''
         },
         questions.length
       )
@@ -80,56 +81,36 @@ function splitCsvRow(row) {
 }
 
 function parsePlainTextQuiz(text) {
-  const blocks = text
-    .split(/(?=^(?:Câu|Question|Q)\s*\d+\s*[:.)])/gim)
-    .map((b) => b.trim())
-    .filter(Boolean);
-
+  const linesAll = text.split(/\r?\n/);
   const questions = [];
-  for (const block of blocks) {
-    const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (!lines.length) continue;
+  let currentSection = '';
+  let currentBlockLines = [];
 
-    let prompt = lines[0].replace(/^(?:Câu|Question|Q)\s*\d+\s*[:.)]\s*/i, '').trim();
-    const options = [];
-    let correctIndex = 0;
-    let points = 1;
-    let explicitType = null;
+  const flushBlock = () => {
+    if (!currentBlockLines.length) return;
+    const q = parseSingleTextBlock(currentBlockLines, currentSection, questions.length);
+    if (q) questions.push(q);
+    currentBlockLines = [];
+  };
 
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i];
-      const optMatch = line.match(/^([A-D])\s*[.):]\s*(.+)$/i);
-      const ansMatch = line.match(/^(?:Đáp án|Dap an|Answer|Key)\s*[:.]\s*([A-D])/i);
-      const ptsMatch = line.match(/^(?:Điểm|Diem|Points?)\s*[:.]\s*(\d+(?:\.\d+)?)/i);
-      const typeMatch = line.match(/^(?:Loại|Loai|Type)\s*[:.]\s*(essay|tự luận|tu luan)/i);
+  for (const rawLine of linesAll) {
+    const line = rawLine.trim();
+    if (!line) continue;
 
-      if (optMatch) {
-        options.push(optMatch[2].trim());
-      } else if (ansMatch) {
-        correctIndex = ['A', 'B', 'C', 'D'].indexOf(ansMatch[1].toUpperCase());
-      } else if (ptsMatch) {
-        points = Number(ptsMatch[1]) || 1;
-      } else if (typeMatch) {
-        explicitType = 'essay';
-      } else if (!options.length) {
-        prompt += ' ' + line;
-      }
+    if (/^(?:PHẦN|Phần|Part)\s+[IVX0-9]+/i.test(line)) {
+      flushBlock();
+      currentSection = line;
+      continue;
     }
 
-    const type = explicitType === 'essay' || options.length < 2 ? 'essay' : 'mcq';
-    questions.push(
-      normalizeQuestion(
-        {
-          type,
-          prompt,
-          options: type === 'mcq' ? options : [],
-          correctIndex: type === 'mcq' ? Math.max(0, correctIndex) : -1,
-          points
-        },
-        questions.length
-      )
-    );
+    if (/^(?:Câu|Question|Q)\s*\d+\s*[:.)]/i.test(line)) {
+      flushBlock();
+      currentBlockLines.push(line);
+    } else if (currentBlockLines.length) {
+      currentBlockLines.push(line);
+    }
   }
+  flushBlock();
 
   if (!questions.length) {
     throw new Error(
@@ -139,15 +120,155 @@ function parsePlainTextQuiz(text) {
   return questions;
 }
 
+function parseSingleTextBlock(lines, section, idx) {
+  let prompt = lines[0].replace(/^(?:Câu|Question|Q)\s*\d+\s*[:.)]\s*/i, '').trim();
+  const options = [];
+  const tfItems = [];
+  let correctIndex = 0;
+  let correctShort = '';
+  let points = 1;
+  let explicitType = null;
+  let explanation = '';
+  let imageUrl = '';
+  let inExplanation = false;
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+
+    const typeMatch = line.match(/^(?:Loại|Loai|Type)\s*[:.]\s*(mcq|true_false|đúng\s*sai|dung\s*sai|short_answer|trả lời ngắn|tra loi ngan|essay|tự luận|tu luan)/i);
+    const ptsMatch = line.match(/^(?:Điểm|Diem|Points?)\s*[:.]\s*(\d+(?:\.\d+)?)/i);
+    const imgMatch = line.match(/^(?:Hình|Hinh|Ảnh|Anh|Image)\s*[:.]\s*(.+)$/i);
+    const expMatch = line.match(/^(?:Lời giải|Loi giai|Giải thích|Giai thich|Explanation)\s*[:.]\s*(.*)$/i);
+    const ansMatch = line.match(/^(?:Đáp án|Dap an|Answer|Key)\s*[:.]\s*(.+)$/i);
+    const mcqOptMatch = line.match(/^([A-D])\s*[.):]\s*(.+)$/);
+    const tfItemMatch = line.match(/^([a-d])\)\s*(.+)$/i);
+
+    if (typeMatch) {
+      inExplanation = false;
+      const t = typeMatch[1].toLowerCase();
+      if (t.includes('đúng') || t.includes('dung') || t === 'true_false') explicitType = 'true_false';
+      else if (t.includes('ngắn') || t.includes('ngan') || t === 'short_answer') explicitType = 'short_answer';
+      else if (t.includes('luận') || t.includes('luan') || t === 'essay') explicitType = 'essay';
+      else explicitType = 'mcq';
+    } else if (ptsMatch) {
+      inExplanation = false;
+      points = Number(ptsMatch[1]) || 1;
+    } else if (imgMatch) {
+      inExplanation = false;
+      imageUrl = imgMatch[1].trim();
+    } else if (expMatch) {
+      inExplanation = true;
+      explanation = expMatch[1].trim();
+    } else if (ansMatch) {
+      inExplanation = false;
+      const rawAns = ansMatch[1].trim();
+      if (/^[A-D]$/i.test(rawAns)) {
+        correctIndex = ['A', 'B', 'C', 'D'].indexOf(rawAns.toUpperCase());
+      } else if (tfItemMatch || /[a-d]\s*[:=]\s*[ĐDS]/i.test(rawAns)) {
+        // e.g. "a:Đ, b:S, c:Đ, d:S" or "Đ, S, Đ, S"
+        correctShort = rawAns;
+      } else {
+        correctShort = rawAns;
+      }
+    } else if (tfItemMatch && !mcqOptMatch) {
+      inExplanation = false;
+      // Check inline [Đ] or [S] at end of item
+      let text = tfItemMatch[2].trim();
+      let isTrue = true;
+      const inlineTf = text.match(/\[(Đ|D|S|True|False)\]\s*$/i);
+      if (inlineTf) {
+        isTrue = /^(Đ|D|True)$/i.test(inlineTf[1]);
+        text = text.replace(/\[(Đ|D|S|True|False)\]\s*$/i, '').trim();
+      }
+      tfItems.push({ text, correct: isTrue });
+    } else if (mcqOptMatch) {
+      inExplanation = false;
+      options.push(mcqOptMatch[2].trim());
+    } else if (inExplanation) {
+      explanation += (explanation ? '\n' : '') + line;
+    } else if (!options.length && !tfItems.length) {
+      prompt += '\n' + line;
+    }
+  }
+
+  let type = explicitType;
+  if (!type) {
+    if (tfItems.length >= 2) type = 'true_false';
+    else if (options.length >= 2) type = 'mcq';
+    else if (correctShort) type = 'short_answer';
+    else type = 'essay';
+  }
+
+  // Parse "Đáp án: Đ, S, Đ, S" or "a:Đ, b:S, c:Đ, d:S" for true_false
+  if (type === 'true_false' && correctShort && tfItems.length) {
+    const tokens = correctShort.split(/[,;|]+/).map((s) => s.trim());
+    tokens.forEach((tok, i) => {
+      if (tfItems[i]) {
+        const clean = tok.replace(/^[a-d]\s*[:=]\s*/i, '').trim();
+        tfItems[i].correct = /^(Đ|D|Đúng|Dung|True|T|1)$/i.test(clean);
+      }
+    });
+  }
+
+  return normalizeQuestion(
+    {
+      type,
+      section,
+      prompt,
+      options: type === 'mcq' ? options : [],
+      correctIndex: type === 'mcq' ? Math.max(0, correctIndex) : -1,
+      items: type === 'true_false' ? tfItems : [],
+      correctAnswer: type === 'short_answer' ? correctShort : '',
+      points,
+      explanation,
+      imageUrl
+    },
+    idx
+  );
+}
+
+export function sanitizeImageUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (/^(https?:\/\/|data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,)/i.test(s)) {
+    return s;
+  }
+  return '';
+}
+
+export function normalizeShortAnswer(val) {
+  return String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/,/g, '.')
+    .replace(/\s+/g, '');
+}
+
 function normalizeQuestion(q, idx) {
-  const type = q.type === 'essay' ? 'essay' : 'mcq';
+  const validTypes = ['mcq', 'true_false', 'short_answer', 'essay'];
+  const type = validTypes.includes(q.type) ? q.type : 'mcq';
   const options = Array.isArray(q.options) ? q.options.map((o) => String(o).trim()).filter(Boolean) : [];
+  const items = Array.isArray(q.items)
+    ? q.items.map((it) => ({
+        text: String(it.text || '').trim(),
+        correct: Boolean(it.correct)
+      }))
+    : [];
+
   return {
     id: q.id || `q${idx + 1}`,
     type,
+    section: String(q.section || '').trim(),
     prompt: String(q.prompt || '').trim(),
+    imageUrl: sanitizeImageUrl(q.imageUrl),
     options: type === 'mcq' ? options : [],
-    correctIndex: type === 'mcq' ? Math.min(Math.max(0, Number(q.correctIndex) || 0), Math.max(0, options.length - 1)) : -1,
-    points: Math.max(0.5, Number(q.points) || 1)
+    correctIndex:
+      type === 'mcq'
+        ? Math.min(Math.max(0, Number(q.correctIndex) || 0), Math.max(0, options.length - 1))
+        : -1,
+    items: type === 'true_false' ? items : [],
+    correctAnswer: type === 'short_answer' ? String(q.correctAnswer || '').trim() : '',
+    points: Math.max(0.25, Number(q.points) || 1),
+    explanation: String(q.explanation || '').trim()
   };
 }

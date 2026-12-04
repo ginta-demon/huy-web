@@ -52,42 +52,55 @@ function ensureLocalSeed() {
           {
             id: 'q1',
             type: 'mcq',
-            prompt: 'Giá trị của biểu thức 2 + 3 × 4 bằng bao nhiêu?',
-            options: ['20', '14', '24', '10'],
+            section: 'PHẦN I. Trắc nghiệm nhiều phương án lựa chọn',
+            prompt: 'Tính tổng cấp số nhân lùi vô hạn $S = 1 + \\frac{1}{2} + \\frac{1}{4} + \\dots$',
+            options: ['$S = \\frac{1}{2}$', '$S = 2$', '$S = \\frac{3}{2}$', '$S = \\frac{2}{3}$'],
             correctIndex: 1,
-            points: 2
+            points: 2,
+            explanation: 'Với $u_1 = 1$ và $q = \\frac{1}{2}$ ($|q|<1$), ta có $S = \\frac{u_1}{1-q} = \\frac{1}{1-0.5} = 2$.'
           },
           {
             id: 'q2',
             type: 'mcq',
+            section: 'PHẦN I. Trắc nghiệm nhiều phương án lựa chọn',
             prompt: 'Thủ đô của Việt Nam là thành phố nào?',
             options: ['TP. Hồ Chí Minh', 'Đà Nẵng', 'Hà Nội', 'Huế'],
             correctIndex: 2,
-            points: 2
+            points: 2,
+            explanation: 'Hà Nội là thủ đô của nước Cộng hòa Xã hội Chủ nghĩa Việt Nam.'
           },
           {
             id: 'q3',
-            type: 'mcq',
-            prompt: 'Trong hệ mặt trời, hành tinh nào gần Mặt Trời nhất?',
-            options: ['Sao Kim', 'Trái Đất', 'Sao Thủy', 'Sao Hỏa'],
-            correctIndex: 2,
-            points: 2
+            type: 'true_false',
+            section: 'PHẦN II. Trắc nghiệm Đúng / Sai',
+            prompt: 'Cho cấp số cộng $(u_n)$ với các số hạng $1; 5; 9; 13; \\dots$. Xét tính đúng sai của các mệnh đề sau:',
+            items: [
+              { text: 'Số $2025$ là một số hạng của cấp số cộng trên.', correct: true },
+              { text: 'Số hạng thứ 7 là $u_7 = 25$.', correct: true },
+              { text: 'Tổng $20$ số hạng đầu là $S_{20} = 784$.', correct: false },
+              { text: 'Công sai của cấp số cộng là $d = 4$.', correct: true }
+            ],
+            points: 2,
+            explanation: 'Ta có $u_1 = 1, d = 4 \\Rightarrow u_n = 4n - 3$. Với $u_n = 2025 \\Rightarrow n = 507$. $S_{20} = \\frac{20(2\\cdot 1 + 19\\cdot 4)}{2} = 780$.'
           },
           {
             id: 'q4',
-            type: 'mcq',
-            prompt: 'Công thức hóa học của nước là gì?',
-            options: ['CO2', 'H2O', 'O2', 'NaCl'],
-            correctIndex: 1,
-            points: 2
+            type: 'short_answer',
+            section: 'PHẦN III. Câu hỏi trả lời ngắn',
+            prompt: 'Lương năm đầu là $150$ triệu đồng, mỗi năm tăng $15\\%$. Mức lương vào năm thứ $5$ là bao nhiêu triệu đồng (làm tròn đến hàng đơn vị)?',
+            correctAnswer: '262',
+            points: 2,
+            explanation: 'Lương năm thứ 5: $150 \\times (1.15)^4 \\approx 262.35 \\approx 262$ triệu đồng.'
           },
           {
             id: 'q5',
             type: 'essay',
-            prompt: 'Viết ngắn gọn 1–2 câu nêu cảm nhận hoặc mục tiêu học tập của em trong học kỳ này.',
+            section: 'PHẦN IV. Tự luận',
+            prompt: 'Tính giới hạn $\\lim_{n\\to+\\infty} \\frac{2n^2 + n + 1}{n^2 + 2n}$ và nêu ngắn gọn mục tiêu học tập của em.',
             options: [],
             correctIndex: -1,
-            points: 2
+            points: 2,
+            explanation: 'Chia cả tử và mẫu cho $n^2$, ta được $\\lim_{n\\to+\\infty} \\frac{2 + \\frac{1}{n} + \\frac{1}{n^2}}{1 + \\frac{2}{n}} = 2$.'
           }
         ]
       }

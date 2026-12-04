@@ -7,6 +7,23 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+export function renderMath(root) {
+  if (!root || typeof window.renderMathInElement !== 'function') return;
+  try {
+    window.renderMathInElement(root, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '$', right: '$', display: false },
+        { left: '\\(', right: '\\)', display: false },
+        { left: '\\[', right: '\\]', display: true }
+      ],
+      throwOnError: false
+    });
+  } catch {
+    // ignore KaTeX rendering errors on malformed user input
+  }
+}
+
 export function formatDuration(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
   const m = Math.floor(s / 60);

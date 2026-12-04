@@ -12,8 +12,10 @@ import {
   getUsageStats
 } from './store.js';
 import { parseQuizContent } from './parser.js';
+import { gradeQuestion } from './student-view.js';
 import {
   escapeHtml,
+  renderMath,
   formatDuration,
   formatDateTime,
   showToast,
@@ -21,25 +23,38 @@ import {
   enableDialogBackdropClose
 } from './ui-helpers.js';
 
-const SAMPLE_QUIZ_TEXT = `Câu 1: HTML viết tắt của cụm từ nào?
-A. Hyper Text Markup Language
-B. High Tech Modern Language
-C. Hyperlink Text Management Language
-D. Home Tool Markup Language
-Đáp án: A
+const SAMPLE_QUIZ_TEXT = `PHẦN I. Trắc nghiệm nhiều phương án lựa chọn
+Câu 1: Tính tổng $S = 1 + \\frac{1}{2} + \\frac{1}{4} + \\dots$
+A. $\\frac{1}{2}$
+B. $2$
+C. $\\frac{3}{2}$
+D. $\\frac{2}{3}$
+Đáp án: B
 Điểm: 2
+Lời giải: Cấp số nhân lùi vô hạn có $u_1 = 1, q = \\frac{1}{2} \\Rightarrow S = \\frac{1}{1 - 0.5} = 2$.
 
-Câu 2: Trong CSS, thuộc tính nào dùng để đổi màu chữ?
-A. font-color
-B. text-color
-C. color
-D. background-color
-Đáp án: C
+PHẦN II. Trắc nghiệm Đúng / Sai
+Câu 2: Cho cấp số cộng $(u_n)$ với $1; 5; 9; 13; \\dots$. Xét các mệnh đề:
+a) Số $2025$ thuộc cấp số cộng trên.
+b) $u_7 = 25$.
+c) $S_{20} = 784$.
+d) Công sai $d = 4$.
+Đáp án: Đ, Đ, S, Đ
 Điểm: 2
+Lời giải: $u_n = 4n - 3$, $S_{20} = 780$.
 
-Câu 3: Em hãy nêu ngắn gọn 1 lợi ích của việc dùng cơ sở dữ liệu đám mây?
+PHẦN III. Câu hỏi trả lời ngắn
+Câu 3: Lương năm đầu 150 triệu, mỗi năm tăng 15%. Năm thứ 5 lương là bao nhiêu triệu (làm tròn hàng đơn vị)?
+Loại: short_answer
+Đáp án: 262
+Điểm: 2
+Lời giải: $150 \\times 1.15^4 \\approx 262$.
+
+PHẦN IV. Tự luận
+Câu 4: Tính $\\lim_{n\\to+\\infty} \\frac{2n^2 + n + 1}{n^2 + 2n}$.
 Loại: essay
-Điểm: 2`;
+Điểm: 2
+Lời giải: Chia tử và mẫu cho $n^2$, kết quả bằng $2$.`;
 
 export async function renderAdminPortal(container) {
   container.innerHTML = '<div class="card"><p class="muted">Đang kiểm tra quyền Admin...</p></div>';
@@ -332,28 +347,45 @@ function renderExamsTab(root, exams, onReload) {
     try {
       parsedQuestions = parseQuizContent(rawTextEl.value, lastFilename);
       const letters = ['A', 'B', 'C', 'D'];
+      const subLetters = ['a', 'b', 'c', 'd'];
+      const typeLabel = {
+        mcq: 'Trắc nghiệm',
+        true_false: 'Đúng/Sai',
+        short_answer: 'Trả lời ngắn',
+        essay: 'Tự luận'
+      };
       previewBox.style.display = 'flex';
       previewBox.innerHTML = `
         <div class="alert alert-success">Nhận diện thành công <strong>${parsedQuestions.length}</strong> câu hỏi!</div>
         ${parsedQuestions
-          .slice(0, 5)
+          .slice(0, 6)
           .map(
             (q, i) => `
           <div class="question-card" style="padding:0.875rem;">
-            <strong>Câu ${i + 1} (${q.points}đ - ${q.type === 'essay' ? 'Tự luận' : 'Trắc nghiệm'}):</strong> ${escapeHtml(q.prompt)}
+            ${q.section ? `<div class="muted" style="font-size:0.8rem; font-weight:700; margin-bottom:0.25rem;">${escapeHtml(q.section)}</div>` : ''}
+            <strong>Câu ${i + 1} (${q.points}đ - ${typeLabel[q.type] || 'Trắc nghiệm'}):</strong> ${escapeHtml(q.prompt)}
+            ${q.imageUrl ? `<div class="muted" style="font-size:0.82rem; margin-top:0.25rem;">🖼 Có hình minh họa đính kèm</div>` : ''}
             ${
               q.type === 'mcq'
                 ? `<div class="muted" style="font-size:0.875rem; margin-top:0.25rem;">
                     ${q.options.map((o, oi) => `${oi === q.correctIndex ? '✅ ' : ''}${letters[oi]}. ${escapeHtml(o)}`).join(' • ')}
                   </div>`
+                : q.type === 'true_false'
+                ? `<div class="muted" style="font-size:0.875rem; margin-top:0.25rem;">
+                    ${(q.items || []).map((it, ii) => `${subLetters[ii]}) ${escapeHtml(it.text)} [${it.correct ? 'Đúng' : 'Sai'}]`).join(' • ')}
+                  </div>`
+                : q.type === 'short_answer'
+                ? `<div class="muted" style="font-size:0.875rem; margin-top:0.25rem;">✅ Đáp án đúng: <strong>${escapeHtml(q.correctAnswer)}</strong></div>`
                 : ''
             }
+            ${q.explanation ? `<div class="muted" style="font-size:0.82rem; margin-top:0.25rem;">💡 Có lời giải chi tiết</div>` : ''}
           </div>
         `
           )
           .join('')}
-        ${parsedQuestions.length > 5 ? `<p class="muted">... và ${parsedQuestions.length - 5} câu hỏi khác.</p>` : ''}
+        ${parsedQuestions.length > 6 ? `<p class="muted">... và ${parsedQuestions.length - 6} câu hỏi khác.</p>` : ''}
       `;
+      renderMath(previewBox);
       return true;
     } catch (err) {
       parsedQuestions = [];
@@ -631,16 +663,39 @@ function renderGradingTab(root, exams, submissions, onReload) {
               </div>
             `;
           }
-          const isRight = ans === q.correctIndex;
+          const graded = gradeQuestion(q, ans);
+          if (q.type === 'short_answer') {
+            return `
+              <div class="question-card" style="padding:0.875rem;">
+                <div class="row-between">
+                  <strong>Câu ${idx + 1} (Trả lời ngắn - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                  <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-danger'}">${graded.auto}/${q.points}đ</span>
+                </div>
+                <p class="muted" style="font-size:0.875rem; margin-top:0.25rem;">
+                  Trả lời: ${escapeHtml(ans || 'Bỏ trống')} | Đáp án: ${escapeHtml(q.correctAnswer)}
+                </p>
+              </div>
+            `;
+          }
+          if (q.type === 'true_false') {
+            return `
+              <div class="question-card" style="padding:0.875rem;">
+                <div class="row-between">
+                  <strong>Câu ${idx + 1} (Đúng/Sai - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                  <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-warning'}">${graded.auto}/${q.points}đ</span>
+                </div>
+              </div>
+            `;
+          }
           return `
             <div class="question-card" style="padding:0.875rem;">
               <div class="row-between">
                 <strong>Câu ${idx + 1} (${q.points}đ): ${escapeHtml(q.prompt)}</strong>
-                <span class="badge ${isRight ? 'badge-success' : 'badge-danger'}">${isRight ? 'Đúng' : 'Sai'}</span>
+                <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-danger'}">${graded.isCorrect ? 'Đúng' : 'Sai'}</span>
               </div>
               <p class="muted" style="font-size:0.875rem; margin-top:0.25rem;">
                 Chọn: ${ans !== undefined ? `${letters[ans]}. ${escapeHtml(q.options?.[ans] || '')}` : 'Bỏ trống'}
-                ${!isRight ? ` | Đúng: ${letters[q.correctIndex]}. ${escapeHtml(q.options?.[q.correctIndex] || '')}` : ''}
+                ${!graded.isCorrect ? ` | Đúng: ${letters[q.correctIndex]}. ${escapeHtml(q.options?.[q.correctIndex] || '')}` : ''}
               </p>
             </div>
           `;
@@ -653,6 +708,7 @@ function renderGradingTab(root, exams, submissions, onReload) {
       </div>
     `;
 
+    renderMath(bodyEl);
     gradeDialog.showModal();
   }
 
@@ -810,7 +866,7 @@ function renderAnalyticsTab(root, exams, submissions) {
             <div class="stack" style="gap:0.5rem;">
               ${mcqQuestions
                 .map((q, idx) => {
-                  const rightCount = filtered.filter((s) => s.answers?.[q.id] === q.correctIndex).length;
+                  const rightCount = filtered.filter((s) => gradeQuestion(q, s.answers?.[q.id]).isCorrect).length;
                   const pct = Math.round((rightCount / filtered.length) * 100);
                   const isHard = pct < 50;
                   return `

@@ -3,12 +3,16 @@ import {
   getExamById,
   createSubmission
 } from './store.js';
+import { normalizeShortAnswer, sanitizeImageUrl } from './parser.js';
 import {
   escapeHtml,
+  renderMath,
   formatDuration,
   initFormValidation,
   enableDialogBackdropClose
 } from './ui-helpers.js';
+
+const DRAFT_PREFIX = 'huyquiz_draft_v1_';
 
 export async function renderStudentPortal(container, examIdParam) {
   if (examIdParam) {
@@ -145,8 +149,8 @@ async function renderExamFlow(container, examId) {
   }
 
   const maxScore = (exam.questions || []).reduce((acc, q) => acc + (Number(q.points) || 1), 0);
+  const savedDraft = loadDraft(exam.id);
 
-  // Step 1: Student Info Form
   container.innerHTML = `
     <div class="card stack" style="max-width:640px; margin-inline:auto;">
       <div>
@@ -160,6 +164,19 @@ async function renderExamFlow(container, examId) {
         <span>🎯 Tổng điểm: <strong>${maxScore}</strong></span>
         <span>⏱ Thời gian: <strong>${exam.timeLimitMinutes > 0 ? `${exam.timeLimitMinutes} phút` : 'Không giới hạn'}</strong></span>
       </div>
+
+      <div class="alert alert-info">
+        Chế độ thi nghiêm túc: Đáp án & lời giải chi tiết chỉ hiển thị sau khi nộp bài. Tiến độ được tự động lưu trên trình duyệt.
+      </div>
+
+      ${
+        savedDraft
+          ? `<div class="alert alert-success row-between">
+              <span>Phát hiện bài làm đang dở của <strong>${escapeHtml(savedDraft.studentInfo?.studentName || '')}</strong>.</span>
+              <button type="button" id="resume-draft-btn" class="btn btn-sm btn-primary">Làm tiếp ngay</button>
+            </div>`
+          : ''
+      }
 
       <form id="student-info-form" novalidate>
         <div class="field">
@@ -199,7 +216,7 @@ async function renderExamFlow(container, examId) {
               id="student-class"
               name="studentClass"
               maxlength="50"
-              placeholder="Ví dụ: 10A1"
+              placeholder="Ví dụ: 11A1"
             >
           </div>
         </div>
@@ -211,6 +228,10 @@ async function renderExamFlow(container, examId) {
       </form>
     </div>
   `;
+
+  document.getElementById('resume-draft-btn')?.addEventListener('click', () => {
+    startQuizRunner(container, exam, savedDraft.studentInfo, maxScore, savedDraft);
+  });
 
   const infoForm = document.getElementById('student-info-form');
   initFormValidation(infoForm);
@@ -225,8 +246,29 @@ async function renderExamFlow(container, examId) {
       studentCode: document.getElementById('student-code').value.trim(),
       studentClass: document.getElementById('student-class').value.trim()
     };
-    startQuizRunner(container, exam, studentInfo, maxScore);
+    clearDraft(exam.id);
+    startQuizRunner(container, exam, studentInfo, maxScore, null);
   });
+}
+
+function loadDraft(examId) {
+  try {
+    return JSON.parse(localStorage.getItem(DRAFT_PREFIX + examId) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function saveDraft(examId, payload) {
+  try {
+    localStorage.setItem(DRAFT_PREFIX + examId, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearDraft(examId) {
+  localStorage.removeItem(DRAFT_PREFIX + examId);
 }
 
 function shuffleArray(list) {
@@ -238,15 +280,7 @@ function shuffleArray(list) {
   return arr;
 }
 
-function startQuizRunner(container, exam, studentInfo, maxScore) {
-  const startedAt = Date.now();
-  const answers = {};
-  let timerInterval = null;
-  let remainingSeconds = exam.timeLimitMinutes > 0 ? exam.timeLimitMinutes * 60 : null;
-  let isSubmitted = false;
-
-  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-
+function buildDisplayQuestions(exam) {
   const rawQuestions = (exam.questions || []).map((q) => {
     const indexedOpts = (q.options || []).map((text, origIdx) => ({ text, origIdx }));
     return {
@@ -254,94 +288,268 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
       displayOptions: exam.shuffleOptions ? shuffleArray(indexedOpts) : indexedOpts
     };
   });
-  const displayQuestions = exam.shuffleQuestions !== false ? shuffleArray(rawQuestions) : rawQuestions;
+
+  if (exam.shuffleQuestions === false) return rawQuestions;
+
+  // Group by section so Phần I, II, III, IV stay in order while questions inside each section shuffle
+  const groups = [];
+  const map = new Map();
+  for (const q of rawQuestions) {
+    const sec = q.section || '';
+    if (!map.has(sec)) {
+      const arr = [];
+      map.set(sec, arr);
+      groups.push(arr);
+    }
+    map.get(sec).push(q);
+  }
+  return groups.flatMap((g) => shuffleArray(g));
+}
+
+function isQuestionAnswered(q, val) {
+  if (q.type === 'essay' || q.type === 'short_answer') {
+    return Boolean(val && String(val).trim());
+  }
+  if (q.type === 'true_false') {
+    const count = (q.items || []).length;
+    if (!val || typeof val !== 'object') return false;
+    return Object.keys(val).length >= count;
+  }
+  return val !== undefined && val !== null;
+}
+
+export function gradeQuestion(q, ans) {
+  const pts = Number(q.points) || 1;
+  if (q.type === 'essay') return { auto: 0, isEssay: true, isCorrect: false };
+
+  if (q.type === 'short_answer') {
+    const ok = Boolean(ans) && normalizeShortAnswer(ans) === normalizeShortAnswer(q.correctAnswer);
+    return { auto: ok ? pts : 0, isEssay: false, isCorrect: ok };
+  }
+
+  if (q.type === 'true_false') {
+    const items = q.items || [];
+    if (!items.length || !ans || typeof ans !== 'object') {
+      return { auto: 0, isEssay: false, isCorrect: false, tfCorrectCount: 0 };
+    }
+    let correctCount = 0;
+    items.forEach((it, i) => {
+      if (ans[i] === it.correct) correctCount++;
+    });
+    // Official THPT 2025 stepped rubric for 4-item True/False: 1->10%, 2->25%, 3->50%, 4->100%
+    let ratio = 0;
+    if (items.length === 4) {
+      ratio = [0, 0.1, 0.25, 0.5, 1][correctCount] || 0;
+    } else {
+      ratio = correctCount / items.length;
+    }
+    const earned = Math.round(pts * ratio * 100) / 100;
+    return { auto: earned, isEssay: false, isCorrect: correctCount === items.length, tfCorrectCount: correctCount };
+  }
+
+  const ok = ans === q.correctIndex;
+  return { auto: ok ? pts : 0, isEssay: false, isCorrect: ok };
+}
+
+function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
+  const startedAt = draft?.startedAt || Date.now();
+  const answers = draft?.answers ? { ...draft.answers } : {};
+  let timerInterval = null;
+  let remainingSeconds =
+    draft?.remainingSeconds !== undefined
+      ? draft.remainingSeconds
+      : exam.timeLimitMinutes > 0
+      ? exam.timeLimitMinutes * 60
+      : null;
+  let isSubmitted = false;
+
+  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const subLetters = ['a', 'b', 'c', 'd'];
+  const displayQuestions = buildDisplayQuestions(exam);
+
+  const persistDraft = () => {
+    saveDraft(exam.id, {
+      studentInfo,
+      answers,
+      startedAt,
+      remainingSeconds,
+      updatedAt: Date.now()
+    });
+  };
+
+  let lastSection = null;
+  const questionsHtml = displayQuestions
+    .map((q, idx) => {
+      const secBanner =
+        q.section && q.section !== lastSection
+          ? `<div class="section-banner">${escapeHtml(q.section)}</div>`
+          : '';
+      if (q.section) lastSection = q.section;
+
+      const safeImg = sanitizeImageUrl(q.imageUrl);
+      const imgHtml = safeImg
+        ? `<figure class="question-figure"><img src="${escapeHtml(safeImg)}" alt="Hình minh họa câu ${idx + 1}" loading="lazy"></figure>`
+        : '';
+
+      if (q.type === 'essay') {
+        const cur = answers[q.id] || '';
+        return `
+          ${secBanner}
+          <article class="question-card" id="card-${escapeHtml(q.id)}">
+            <div class="field" style="margin-block-end:0;">
+              <label for="ans-${escapeHtml(q.id)}">
+                Câu ${idx + 1} (${q.points} điểm - Tự luận): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+              </label>
+              ${imgHtml}
+              <textarea
+                id="ans-${escapeHtml(q.id)}"
+                name="${escapeHtml(q.id)}"
+                placeholder="Học sinh có thể gõ nháp bài làm tự luận vào đây (không bắt buộc)..."
+                data-qid="${escapeHtml(q.id)}"
+              >${escapeHtml(cur)}</textarea>
+            </div>
+          </article>
+        `;
+      }
+
+      if (q.type === 'short_answer') {
+        const cur = answers[q.id] || '';
+        return `
+          ${secBanner}
+          <article class="question-card" id="card-${escapeHtml(q.id)}">
+            <div class="field" style="margin-block-end:0;">
+              <label for="ans-${escapeHtml(q.id)}">
+                Câu ${idx + 1} (${q.points} điểm - Trả lời ngắn): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+              </label>
+              ${imgHtml}
+              <input
+                type="text"
+                id="ans-${escapeHtml(q.id)}"
+                name="${escapeHtml(q.id)}"
+                value="${escapeHtml(cur)}"
+                placeholder="Nhập kết quả (VD: 6,74 hoặc 262)"
+                data-qid="${escapeHtml(q.id)}"
+                style="max-width:320px;"
+              >
+            </div>
+          </article>
+        `;
+      }
+
+      if (q.type === 'true_false') {
+        const curObj = answers[q.id] || {};
+        return `
+          ${secBanner}
+          <article class="question-card" id="card-${escapeHtml(q.id)}">
+            <fieldset class="question-fieldset">
+              <legend class="question-legend">
+                Câu ${idx + 1} (${q.points} điểm - Đúng / Sai): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+              </legend>
+              ${imgHtml}
+              <div class="tf-list">
+                ${(q.items || [])
+                  .map(
+                    (it, itemIdx) => `
+                  <div class="tf-row">
+                    <span class="tf-text"><strong>${subLetters[itemIdx] || itemIdx + 1})</strong> ${escapeHtml(it.text)}</span>
+                    <div class="tf-choices">
+                      <label class="tf-pill">
+                        <input type="radio" name="${escapeHtml(q.id)}_${itemIdx}" value="true" data-qid="${escapeHtml(q.id)}" data-tf-idx="${itemIdx}" ${curObj[itemIdx] === true ? 'checked' : ''}>
+                        <span>Đúng</span>
+                      </label>
+                      <label class="tf-pill">
+                        <input type="radio" name="${escapeHtml(q.id)}_${itemIdx}" value="false" data-qid="${escapeHtml(q.id)}" data-tf-idx="${itemIdx}" ${curObj[itemIdx] === false ? 'checked' : ''}>
+                        <span>Sai</span>
+                      </label>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </fieldset>
+          </article>
+        `;
+      }
+
+      const curChoice = answers[q.id];
+      return `
+        ${secBanner}
+        <article class="question-card" id="card-${escapeHtml(q.id)}">
+          <fieldset class="question-fieldset">
+            <legend class="question-legend">
+              Câu ${idx + 1} (${q.points} điểm): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+            </legend>
+            ${imgHtml}
+            <div class="option-list">
+              ${(q.displayOptions || [])
+                .map(
+                  (opt, dispIdx) => `
+                <label class="option-item">
+                  <input
+                    type="radio"
+                    name="${escapeHtml(q.id)}"
+                    value="${opt.origIdx}"
+                    data-qid="${escapeHtml(q.id)}"
+                    ${curChoice === opt.origIdx ? 'checked' : ''}
+                  >
+                  <span><strong>${letters[dispIdx] || dispIdx + 1}.</strong> ${escapeHtml(opt.text)}</span>
+                </label>
+              `
+                )
+                .join('')}
+            </div>
+          </fieldset>
+        </article>
+      `;
+    })
+    .join('');
 
   container.innerHTML = `
-    <div class="quiz-topbar">
-      <div>
-        <strong>${escapeHtml(studentInfo.studentName)}</strong>
-        ${studentInfo.studentClass ? `<span class="muted">(${escapeHtml(studentInfo.studentClass)})</span>` : ''}
-        <div class="muted" style="font-size:0.85rem;">${escapeHtml(exam.title)}</div>
-      </div>
-      <div class="row">
-        ${
-          remainingSeconds !== null
-            ? `<span id="quiz-timer" class="timer-badge" aria-live="off">⏱ ${formatDuration(remainingSeconds)}</span>`
-            : ''
-        }
-        <button type="button" id="open-submit-dialog" class="btn btn-primary">Nộp bài</button>
-      </div>
-    </div>
-
-    <div class="card" style="margin-bottom:1rem; padding:0.875rem 1rem;">
-      <div class="row-between" style="margin-bottom:0.5rem;">
-        <span style="font-weight:600; font-size:0.9rem;">Danh sách câu hỏi</span>
-        <span id="answered-progress" class="muted" style="font-size:0.85rem;">Đã trả lời 0 / ${exam.questions.length}</span>
-      </div>
-      <div class="q-nav" id="q-nav">
-        ${displayQuestions
-          .map(
-            (q, i) =>
-              `<button type="button" class="q-dot" data-jump="${escapeHtml(q.id)}" aria-label="Câu ${i + 1}">${i + 1}</button>`
-          )
-          .join('')}
-      </div>
-    </div>
-
-    <form id="quiz-form" class="stack">
-      ${displayQuestions
-        .map((q, idx) => {
-          if (q.type === 'essay') {
-            return `
-              <article class="question-card" id="card-${escapeHtml(q.id)}">
-                <div class="field" style="margin-block-end:0;">
-                  <label for="ans-${escapeHtml(q.id)}">
-                    Câu ${idx + 1} (${q.points} điểm - Tự luận): ${escapeHtml(q.prompt)}
-                  </label>
-                  <textarea
-                    id="ans-${escapeHtml(q.id)}"
-                    name="${escapeHtml(q.id)}"
-                    placeholder="Nhập câu trả lời của em..."
-                    data-qid="${escapeHtml(q.id)}"
-                  ></textarea>
-                </div>
-              </article>
-            `;
+    <div class="quiz-layout">
+      <div class="stack">
+        <div class="card row-between" style="padding:1rem 1.25rem;">
+          <div>
+            <strong>${escapeHtml(studentInfo.studentName)}</strong>
+            ${studentInfo.studentClass ? `<span class="muted">(${escapeHtml(studentInfo.studentClass)})</span>` : ''}
+            <div class="muted" style="font-size:0.875rem;">${escapeHtml(exam.title)}</div>
+          </div>
+          ${
+            remainingSeconds !== null
+              ? `<span id="quiz-timer" class="timer-badge" aria-live="off">⏱ ${formatDuration(remainingSeconds)}</span>`
+              : ''
           }
-          return `
-            <article class="question-card" id="card-${escapeHtml(q.id)}">
-              <fieldset class="question-fieldset">
-                <legend class="question-legend">
-                  Câu ${idx + 1} (${q.points} điểm): ${escapeHtml(q.prompt)}
-                </legend>
-                <div class="option-list">
-                  ${(q.displayOptions || [])
-                    .map(
-                      (opt, dispIdx) => `
-                    <label class="option-item">
-                      <input
-                        type="radio"
-                        name="${escapeHtml(q.id)}"
-                        value="${opt.origIdx}"
-                        data-qid="${escapeHtml(q.id)}"
-                      >
-                      <span><strong>${letters[dispIdx] || dispIdx + 1}.</strong> ${escapeHtml(opt.text)}</span>
-                    </label>
-                  `
-                    )
-                    .join('')}
-                </div>
-              </fieldset>
-            </article>
-          `;
-        })
-        .join('')}
+        </div>
 
-      <div class="row-between" style="margin-top:0.5rem;">
-        <span class="muted">Kiểm tra kỹ các câu trước khi nộp bài.</span>
-        <button type="submit" class="btn btn-primary">Nộp bài</button>
+        <form id="quiz-form" class="stack">
+          ${questionsHtml}
+          <div class="row-between" style="margin-top:0.5rem;">
+            <span class="muted">Kiểm tra kỹ các câu trước khi nộp bài.</span>
+            <button type="submit" class="btn btn-primary">Nộp bài & Xem đáp án</button>
+          </div>
+        </form>
       </div>
-    </form>
+
+      <aside class="card stack quiz-sidebar" aria-label="Bảng theo dõi câu hỏi">
+        <div class="row-between">
+          <h2 style="font-size:1.05rem;">Bảng theo dõi</h2>
+          <span id="answered-progress" class="badge badge-neutral">0 / ${displayQuestions.length}</span>
+        </div>
+        <div class="row" style="font-size:0.8rem; color:var(--text-muted);">
+          <span>⬜ Chưa làm</span>
+          <span style="color:var(--primary); font-weight:600;">🟦 Đã trả lời</span>
+        </div>
+        <div class="q-nav" id="q-nav">
+          ${displayQuestions
+            .map(
+              (q, i) =>
+                `<button type="button" class="q-dot" data-jump="${escapeHtml(q.id)}" aria-label="Câu ${i + 1}">${i + 1}</button>`
+            )
+            .join('')}
+        </div>
+        <button type="button" id="open-submit-dialog" class="btn btn-primary" style="width:100%;">Nộp bài & Xem đáp án</button>
+      </aside>
+    </div>
 
     <dialog id="confirm-submit-dialog" closedby="any" aria-labelledby="confirm-submit-title">
       <div class="dialog-header">
@@ -359,28 +567,39 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
     </dialog>
   `;
 
+  renderMath(container);
+
   const quizForm = document.getElementById('quiz-form');
   const confirmDialog = document.getElementById('confirm-submit-dialog');
   enableDialogBackdropClose(confirmDialog);
 
   const updateProgress = () => {
     let count = 0;
-    exam.questions.forEach((q) => {
-      const val = answers[q.id];
-      const hasVal = q.type === 'essay' ? Boolean(val && String(val).trim()) : val !== undefined;
-      if (hasVal) count++;
+    displayQuestions.forEach((q) => {
+      const answered = isQuestionAnswered(q, answers[q.id]);
+      if (answered) count++;
       const dot = document.querySelector(`.q-dot[data-jump="${CSS.escape(q.id)}"]`);
-      if (dot) dot.classList.toggle('is-answered', hasVal);
+      if (dot) dot.classList.toggle('is-answered', answered);
     });
-    document.getElementById('answered-progress').textContent = `Đã trả lời ${count} / ${exam.questions.length}`;
+    document.getElementById('answered-progress').textContent = `${count} / ${displayQuestions.length}`;
     return count;
   };
+
+  updateProgress();
 
   quizForm.addEventListener('change', (e) => {
     const qid = e.target.dataset.qid;
     if (!qid) return;
-    answers[qid] = e.target.type === 'radio' ? Number(e.target.value) : e.target.value;
+    if (e.target.dataset.tfIdx !== undefined) {
+      const idx = Number(e.target.dataset.tfIdx);
+      answers[qid] = { ...(answers[qid] || {}), [idx]: e.target.value === 'true' };
+    } else if (e.target.type === 'radio') {
+      answers[qid] = Number(e.target.value);
+    } else {
+      answers[qid] = e.target.value;
+    }
     updateProgress();
+    persistDraft();
   });
 
   quizForm.addEventListener('input', (e) => {
@@ -388,22 +607,22 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
     if (!qid || e.target.type === 'radio') return;
     answers[qid] = e.target.value;
     updateProgress();
+    persistDraft();
   });
 
   document.getElementById('q-nav').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-jump]');
     if (!btn) return;
-    const target = document.getElementById(`card-${btn.dataset.jump}`);
-    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    document.getElementById(`card-${btn.dataset.jump}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
 
   const openConfirm = () => {
     const answeredCount = updateProgress();
-    const unanswered = exam.questions.length - answeredCount;
+    const unanswered = displayQuestions.length - answeredCount;
     document.getElementById('confirm-submit-summary').textContent =
       unanswered > 0
-        ? `Em mới trả lời ${answeredCount}/${exam.questions.length} câu (còn ${unanswered} câu chưa làm). Em vẫn muốn nộp bài chứ?`
-        : `Em đã trả lời đủ ${exam.questions.length}/${exam.questions.length} câu. Xác nhận nộp bài ngay?`;
+        ? `Em mới hoàn thành ${answeredCount}/${displayQuestions.length} câu (còn ${unanswered} câu chưa xong). Em vẫn muốn nộp bài chứ?`
+        : `Em đã hoàn thành đủ ${displayQuestions.length}/${displayQuestions.length} câu. Xác nhận nộp bài ngay?`;
     confirmDialog.showModal();
   };
 
@@ -416,15 +635,14 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
   confirmDialog.addEventListener('close', () => {
     const val = confirmDialog.returnValue;
     confirmDialog.returnValue = '';
-    if (val === 'confirm') {
-      submitQuiz();
-    }
+    if (val === 'confirm') submitQuiz();
   });
 
   if (remainingSeconds !== null) {
     const timerEl = document.getElementById('quiz-timer');
     timerInterval = setInterval(() => {
       remainingSeconds--;
+      if (remainingSeconds % 5 === 0) persistDraft();
       if (timerEl) {
         timerEl.textContent = `⏱ ${formatDuration(remainingSeconds)}`;
         if (remainingSeconds <= 60) timerEl.classList.add('is-urgent');
@@ -446,13 +664,11 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
     let hasEssay = false;
 
     exam.questions.forEach((q) => {
-      const pts = Number(q.points) || 1;
-      if (q.type === 'essay') {
-        hasEssay = true;
-      } else if (answers[q.id] === q.correctIndex) {
-        autoScore += pts;
-      }
+      const res = gradeQuestion(q, answers[q.id]);
+      if (res.isEssay) hasEssay = true;
+      autoScore += res.auto;
     });
+    autoScore = Math.round(autoScore * 100) / 100;
 
     container.innerHTML = '<div class="card"><p class="muted">Đang lưu bài làm...</p></div>';
 
@@ -472,6 +688,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
         durationSeconds
       });
 
+      clearDraft(exam.id);
       renderSubmissionResult(container, exam, saved, autoExpired, hasEssay);
     } catch (err) {
       isSubmitted = false;
@@ -486,8 +703,10 @@ function startQuizRunner(container, exam, studentInfo, maxScore) {
 
 function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
   const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const subLetters = ['a', 'b', 'c', 'd'];
+
   container.innerHTML = `
-    <div class="stack" style="max-width:760px; margin-inline:auto;">
+    <div class="stack" style="max-width:780px; margin-inline:auto;">
       <section class="card stack">
         <div class="row-between">
           <span class="badge badge-success">Đã nộp bài thành công</span>
@@ -503,7 +722,7 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
 
         <div class="grid-2">
           <div class="stat-card">
-            <div class="muted">Điểm trắc nghiệm tự động</div>
+            <div class="muted">Điểm chấm tự động</div>
             <div class="stat-value" style="color:var(--primary);">${sub.autoScore} / ${sub.maxScore}</div>
           </div>
           <div class="stat-card">
@@ -524,31 +743,76 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
       </section>
 
       <section class="card stack">
-        <h2>Chi tiết bài làm</h2>
+        <h2>Đáp án & Lời giải chi tiết</h2>
         ${exam.questions
           .map((q, idx) => {
             const ans = sub.answers[q.id];
+            const graded = gradeQuestion(q, ans);
+            const expHtml = q.explanation
+              ? `<div class="explanation-box"><strong>Lời giải:</strong>\n${escapeHtml(q.explanation)}</div>`
+              : '';
+
             if (q.type === 'essay') {
               return `
                 <div class="question-card">
                   <strong>Câu ${idx + 1} (Tự luận - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
                   <p style="margin-top:0.5rem; white-space:pre-wrap;">Bài làm: ${escapeHtml(ans || '(Bỏ trống)')}</p>
+                  ${expHtml}
                 </div>
               `;
             }
-            const isRight = ans === q.correctIndex;
+
+            if (q.type === 'short_answer') {
+              return `
+                <div class="question-card" style="border-color:${graded.isCorrect ? '#a8dab5' : '#f3b5b0'};">
+                  <div class="row-between">
+                    <strong>Câu ${idx + 1} (Trả lời ngắn - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                    <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-danger'}">${graded.auto}/${q.points}đ</span>
+                  </div>
+                  <p class="muted" style="margin-top:0.4rem;">
+                    Em trả lời: <strong>${escapeHtml(ans || '(Bỏ trống)')}</strong>
+                    ${!graded.isCorrect ? ` • Đáp án đúng: <strong>${escapeHtml(q.correctAnswer)}</strong>` : ''}
+                  </p>
+                  ${expHtml}
+                </div>
+              `;
+            }
+
+            if (q.type === 'true_false') {
+              const items = q.items || [];
+              return `
+                <div class="question-card" style="border-color:${graded.isCorrect ? '#a8dab5' : '#f5d07a'};">
+                  <div class="row-between">
+                    <strong>Câu ${idx + 1} (Đúng/Sai - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                    <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-warning'}">${graded.auto}/${q.points}đ</span>
+                  </div>
+                  <div class="stack" style="gap:0.3rem; margin-top:0.5rem; font-size:0.9rem;">
+                    ${items
+                      .map((it, i) => {
+                        const chosen = ans?.[i];
+                        const ok = chosen === it.correct;
+                        return `<div>${ok ? '✅' : '❌'} <strong>${subLetters[i]})</strong> ${escapeHtml(it.text)} — Chọn: <strong>${chosen === true ? 'Đúng' : chosen === false ? 'Sai' : 'Chưa chọn'}</strong> (Đáp án: <strong>${it.correct ? 'Đúng' : 'Sai'}</strong>)</div>`;
+                      })
+                      .join('')}
+                  </div>
+                  ${expHtml}
+                </div>
+              `;
+            }
+
             return `
-              <div class="question-card" style="border-color:${isRight ? '#a8dab5' : '#f3b5b0'};">
+              <div class="question-card" style="border-color:${graded.isCorrect ? '#a8dab5' : '#f3b5b0'};">
                 <div class="row-between">
                   <strong>Câu ${idx + 1} (${q.points}đ): ${escapeHtml(q.prompt)}</strong>
-                  <span class="badge ${isRight ? 'badge-success' : 'badge-danger'}">
-                    ${isRight ? 'Đúng' : 'Sai'}
+                  <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-danger'}">
+                    ${graded.isCorrect ? 'Đúng' : 'Sai'}
                   </span>
                 </div>
                 <p class="muted" style="margin-top:0.4rem;">
-                  Em chọn: <strong>${ans !== undefined ? `${letters[ans]}. ${escapeHtml(q.options[ans])}` : 'Chưa chọn'}</strong>
-                  ${!isRight ? ` • Đáp án đúng: <strong>${letters[q.correctIndex]}. ${escapeHtml(q.options[q.correctIndex])}</strong>` : ''}
+                  Em chọn: <strong>${ans !== undefined ? `${letters[ans]}. ${escapeHtml(q.options?.[ans] || '')}` : 'Chưa chọn'}</strong>
+                  ${!graded.isCorrect ? ` • Đáp án đúng: <strong>${letters[q.correctIndex]}. ${escapeHtml(q.options?.[q.correctIndex] || '')}</strong>` : ''}
                 </p>
+                ${expHtml}
               </div>
             `;
           })
@@ -556,4 +820,6 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
       </section>
     </div>
   `;
+
+  renderMath(container);
 }
