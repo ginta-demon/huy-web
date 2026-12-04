@@ -1,0 +1,415 @@
+import { FIREBASE_CONFIG, isFirebaseConfigured } from './firebase-config.js';
+
+const LOCAL_EXAMS_KEY = 'huyquiz_local_exams_v1';
+const LOCAL_SUBS_KEY = 'huyquiz_local_subs_v1';
+const LOCAL_ADMIN_KEY = 'huyquiz_local_admin_v1';
+const USAGE_KEY = 'huyquiz_usage_stats_v1';
+const EXAM_CACHE_PREFIX = 'huyquiz_exam_cache_';
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+let fb = null; // { app, auth, db, modAuth, modFs }
+
+// --- Cost & Usage Tracker (Spark Free Tier: 50,000 reads/day, 20,000 writes/day) ---
+function getTodayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getUsageStats() {
+  const today = getTodayKey();
+  try {
+    const raw = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
+    if (raw.date !== today) {
+      return { date: today, reads: 0, writes: 0, cacheHits: 0 };
+    }
+    return raw;
+  } catch {
+    return { date: today, reads: 0, writes: 0, cacheHits: 0 };
+  }
+}
+
+function recordUsage({ reads = 0, writes = 0, cacheHits = 0 }) {
+  const stats = getUsageStats();
+  stats.reads += reads;
+  stats.writes += writes;
+  stats.cacheHits += cacheHits;
+  localStorage.setItem(USAGE_KEY, JSON.stringify(stats));
+}
+
+// --- Seed Data for Local Demo Mode ---
+function ensureLocalSeed() {
+  if (!localStorage.getItem(LOCAL_EXAMS_KEY)) {
+    const demoExams = [
+      {
+        id: 'demo-toan-10',
+        title: 'Đề kiểm tra thử: Kiến thức Tổng hợp (Demo)',
+        description: 'Đề mẫu gồm 4 câu trắc nghiệm và 1 câu tự luận ngắn để bạn trải nghiệm ngay quy trình làm bài và chấm điểm.',
+        timeLimitMinutes: 15,
+        isPublished: true,
+        shuffleQuestions: true,
+        shuffleOptions: true,
+        createdAt: new Date(Date.now() - 86400000).toISOString(),
+        questions: [
+          {
+            id: 'q1',
+            type: 'mcq',
+            prompt: 'Giá trị của biểu thức 2 + 3 × 4 bằng bao nhiêu?',
+            options: ['20', '14', '24', '10'],
+            correctIndex: 1,
+            points: 2
+          },
+          {
+            id: 'q2',
+            type: 'mcq',
+            prompt: 'Thủ đô của Việt Nam là thành phố nào?',
+            options: ['TP. Hồ Chí Minh', 'Đà Nẵng', 'Hà Nội', 'Huế'],
+            correctIndex: 2,
+            points: 2
+          },
+          {
+            id: 'q3',
+            type: 'mcq',
+            prompt: 'Trong hệ mặt trời, hành tinh nào gần Mặt Trời nhất?',
+            options: ['Sao Kim', 'Trái Đất', 'Sao Thủy', 'Sao Hỏa'],
+            correctIndex: 2,
+            points: 2
+          },
+          {
+            id: 'q4',
+            type: 'mcq',
+            prompt: 'Công thức hóa học của nước là gì?',
+            options: ['CO2', 'H2O', 'O2', 'NaCl'],
+            correctIndex: 1,
+            points: 2
+          },
+          {
+            id: 'q5',
+            type: 'essay',
+            prompt: 'Viết ngắn gọn 1–2 câu nêu cảm nhận hoặc mục tiêu học tập của em trong học kỳ này.',
+            options: [],
+            correctIndex: -1,
+            points: 2
+          }
+        ]
+      }
+    ];
+    localStorage.setItem(LOCAL_EXAMS_KEY, JSON.stringify(demoExams));
+  }
+
+  if (!localStorage.getItem(LOCAL_SUBS_KEY)) {
+    const demoSubs = [
+      {
+        id: 'sub-demo-1',
+        examId: 'demo-toan-10',
+        examTitle: 'Đề kiểm tra thử: Kiến thức Tổng hợp (Demo)',
+        studentName: 'Nguyễn Minh Anh',
+        studentCode: 'HS001',
+        studentClass: '10A1',
+        answers: { q1: 1, q2: 2, q3: 2, q4: 1, q5: 'Em muốn đạt điểm giỏi môn Toán và Tin học.' },
+        autoScore: 8,
+        manualScore: 2,
+        totalScore: 10,
+        maxScore: 10,
+        status: 'graded',
+        durationSeconds: 185,
+        submittedAt: new Date(Date.now() - 7200000).toISOString(),
+        adminFeedback: 'Làm bài rất tốt, trình bày rõ ràng!',
+        questionGrades: { q5: 2 }
+      },
+      {
+        id: 'sub-demo-2',
+        examId: 'demo-toan-10',
+        examTitle: 'Đề kiểm tra thử: Kiến thức Tổng hợp (Demo)',
+        studentName: 'Trần Quốc Bảo',
+        studentCode: 'HS002',
+        studentClass: '10A1',
+        answers: { q1: 0, q2: 2, q3: 2, q4: 1, q5: 'Em sẽ cố gắng ôn tập kỹ hơn phần thứ tự phép tính.' },
+        autoScore: 6,
+        manualScore: 0,
+        totalScore: 6,
+        maxScore: 10,
+        status: 'needs_review',
+        durationSeconds: 240,
+        submittedAt: new Date(Date.now() - 3600000).toISOString(),
+        adminFeedback: '',
+        questionGrades: {}
+      }
+    ];
+    localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(demoSubs));
+  }
+}
+
+// --- Firebase Lazy Init ---
+export async function initBackend() {
+  if (!isFirebaseConfigured()) {
+    ensureLocalSeed();
+    return { mode: 'local' };
+  }
+  if (fb) return { mode: 'cloud' };
+
+  const [modApp, modAuth, modFs] = await Promise.all([
+    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js'),
+    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js'),
+    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js')
+  ]);
+
+  const app = modApp.initializeApp(FIREBASE_CONFIG);
+  const auth = modAuth.getAuth(app);
+  const db = modFs.getFirestore(app);
+  fb = { app, auth, db, modAuth, modFs };
+  return { mode: 'cloud' };
+}
+
+export function isCloudMode() {
+  return isFirebaseConfigured();
+}
+
+// --- Auth ---
+export async function getCurrentAdmin() {
+  await initBackend();
+  if (!fb) {
+    return JSON.parse(localStorage.getItem(LOCAL_ADMIN_KEY) || 'null');
+  }
+  return new Promise((resolve) => {
+    const unsub = fb.modAuth.onAuthStateChanged(fb.auth, (user) => {
+      unsub();
+      resolve(user ? { uid: user.uid, email: user.email } : null);
+    });
+  });
+}
+
+export async function signInAdmin(email, password) {
+  await initBackend();
+  if (!fb) {
+    if (email === 'admin@demo.local' && password === 'admin123') {
+      const user = { uid: 'demo-admin', email };
+      localStorage.setItem(LOCAL_ADMIN_KEY, JSON.stringify(user));
+      return user;
+    }
+    throw new Error('Sai email hoặc mật khẩu demo (dùng admin@demo.local / admin123).');
+  }
+  const cred = await fb.modAuth.signInWithEmailAndPassword(fb.auth, email, password);
+  return { uid: cred.user.uid, email: cred.user.email };
+}
+
+export async function signOutAdmin() {
+  await initBackend();
+  if (!fb) {
+    localStorage.removeItem(LOCAL_ADMIN_KEY);
+    return;
+  }
+  await fb.modAuth.signOut(fb.auth);
+}
+
+// --- Exams ---
+function getCachedExam(examId) {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(EXAM_CACHE_PREFIX + examId) || 'null');
+    if (raw && Date.now() - raw.cachedAt < CACHE_TTL_MS) {
+      recordUsage({ cacheHits: 1 });
+      return raw.data;
+    }
+  } catch {
+    // ignore cache parse errors
+  }
+  return null;
+}
+
+function setCachedExam(exam) {
+  if (!exam?.id) return;
+  try {
+    sessionStorage.setItem(
+      EXAM_CACHE_PREFIX + exam.id,
+      JSON.stringify({ cachedAt: Date.now(), data: exam })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearExamCache(examId) {
+  if (examId) sessionStorage.removeItem(EXAM_CACHE_PREFIX + examId);
+}
+
+export async function listPublishedExams() {
+  await initBackend();
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    return all.filter((e) => e.isPublished);
+  }
+  const { collection, query, where, getDocs } = fb.modFs;
+  const q = query(collection(fb.db, 'exams'), where('isPublished', '==', true));
+  const snap = await getDocs(q);
+  recordUsage({ reads: Math.max(1, snap.size) });
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+export async function listAllExams() {
+  await initBackend();
+  if (!fb) {
+    return JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+  }
+  const { collection, getDocs } = fb.modFs;
+  const snap = await getDocs(collection(fb.db, 'exams'));
+  recordUsage({ reads: Math.max(1, snap.size) });
+  return snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+
+export async function getExamById(examId, { bypassCache = false } = {}) {
+  await initBackend();
+  if (!bypassCache) {
+    const cached = getCachedExam(examId);
+    if (cached) return cached;
+  }
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    const found = all.find((e) => e.id === examId) || null;
+    if (found) setCachedExam(found);
+    return found;
+  }
+  const { doc, getDoc } = fb.modFs;
+  const snap = await getDoc(doc(fb.db, 'exams', examId));
+  recordUsage({ reads: 1 });
+  if (!snap.exists()) return null;
+  const exam = { id: snap.id, ...snap.data() };
+  setCachedExam(exam);
+  return exam;
+}
+
+export async function saveExam(examData) {
+  await initBackend();
+  const id = examData.id || `exam-${Date.now().toString(36)}`;
+  const payload = {
+    title: examData.title.trim(),
+    description: (examData.description || '').trim(),
+    timeLimitMinutes: Number(examData.timeLimitMinutes) || 0,
+    isPublished: Boolean(examData.isPublished),
+    shuffleQuestions: examData.shuffleQuestions !== false,
+    shuffleOptions: Boolean(examData.shuffleOptions),
+    questions: examData.questions || [],
+    createdAt: examData.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    const idx = all.findIndex((e) => e.id === id);
+    const saved = { id, ...payload };
+    if (idx >= 0) all[idx] = saved;
+    else all.unshift(saved);
+    localStorage.setItem(LOCAL_EXAMS_KEY, JSON.stringify(all));
+    clearExamCache(id);
+    return saved;
+  }
+
+  const { doc, setDoc } = fb.modFs;
+  await setDoc(doc(fb.db, 'exams', id), payload, { merge: true });
+  recordUsage({ writes: 1 });
+  clearExamCache(id);
+  return { id, ...payload };
+}
+
+export async function deleteExam(examId) {
+  await initBackend();
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    localStorage.setItem(LOCAL_EXAMS_KEY, JSON.stringify(all.filter((e) => e.id !== examId)));
+    clearExamCache(examId);
+    return;
+  }
+  const { doc, deleteDoc } = fb.modFs;
+  await deleteDoc(doc(fb.db, 'exams', examId));
+  recordUsage({ writes: 1 });
+  clearExamCache(examId);
+}
+
+// --- Submissions ---
+export async function createSubmission(submission) {
+  await initBackend();
+  const id = `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const payload = {
+    examId: submission.examId,
+    examTitle: submission.examTitle,
+    studentName: submission.studentName.trim(),
+    studentCode: (submission.studentCode || '').trim(),
+    studentClass: (submission.studentClass || '').trim(),
+    answers: submission.answers || {},
+    autoScore: Number(submission.autoScore) || 0,
+    manualScore: Number(submission.manualScore) || 0,
+    totalScore: Number(submission.totalScore) || 0,
+    maxScore: Number(submission.maxScore) || 1,
+    status: submission.status, // 'auto_graded' | 'needs_review'
+    durationSeconds: Number(submission.durationSeconds) || 0,
+    submittedAt: new Date().toISOString(),
+    adminFeedback: '',
+    questionGrades: {}
+  };
+
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    all.unshift({ id, ...payload });
+    localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(all));
+    return { id, ...payload };
+  }
+
+  const { doc, setDoc } = fb.modFs;
+  await setDoc(doc(fb.db, 'submissions', id), payload);
+  recordUsage({ writes: 1 });
+  return { id, ...payload };
+}
+
+export async function listSubmissions(examId = '') {
+  await initBackend();
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    return examId ? all.filter((s) => s.examId === examId) : all;
+  }
+  const { collection, query, where, orderBy, getDocs } = fb.modFs;
+  const col = collection(fb.db, 'submissions');
+  const q = examId
+    ? query(col, where('examId', '==', examId), orderBy('submittedAt', 'desc'))
+    : query(col, orderBy('submittedAt', 'desc'));
+  const snap = await getDocs(q);
+  recordUsage({ reads: Math.max(1, snap.size) });
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+export async function updateSubmissionGrade(subId, { manualScore, totalScore, adminFeedback, questionGrades }) {
+  await initBackend();
+  const patch = {
+    manualScore: Number(manualScore) || 0,
+    totalScore: Number(totalScore) || 0,
+    adminFeedback: (adminFeedback || '').trim(),
+    questionGrades: questionGrades || {},
+    status: 'graded'
+  };
+
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    const idx = all.findIndex((s) => s.id === subId);
+    if (idx >= 0) {
+      all[idx] = { ...all[idx], ...patch };
+      localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(all));
+      return all[idx];
+    }
+    return null;
+  }
+
+  const { doc, updateDoc } = fb.modFs;
+  await updateDoc(doc(fb.db, 'submissions', subId), patch);
+  recordUsage({ writes: 1 });
+  return { id: subId, ...patch };
+}
+
+export async function deleteSubmission(subId) {
+  await initBackend();
+  if (!fb) {
+    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(all.filter((s) => s.id !== subId)));
+    return;
+  }
+  const { doc, deleteDoc } = fb.modFs;
+  await deleteDoc(doc(fb.db, 'submissions', subId));
+  recordUsage({ writes: 1 });
+}

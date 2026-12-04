@@ -1,0 +1,52 @@
+import { initBackend, isCloudMode } from './store.js';
+import { renderStudentPortal } from './student-view.js';
+import { renderAdminPortal } from './admin-view.js';
+
+async function bootstrap() {
+  const modePill = document.getElementById('backend-mode-pill');
+  const mainEl = document.getElementById('app-main');
+  const navStudent = document.getElementById('nav-student');
+  const navAdmin = document.getElementById('nav-admin');
+
+  await initBackend();
+
+  if (isCloudMode()) {
+    modePill.textContent = '☁️ Firebase Cloud (Live)';
+    modePill.classList.add('is-cloud');
+  } else {
+    modePill.textContent = '🧪 Demo Cục Bộ';
+  }
+
+  async function route() {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    const examId = params.get('exam');
+
+    if (mode === 'admin' || window.location.hash === '#admin') {
+      navAdmin.classList.add('btn-primary');
+      navStudent.classList.remove('btn-primary');
+      await renderAdminPortal(mainEl);
+    } else {
+      navStudent.classList.add('btn-primary');
+      navAdmin.classList.remove('btn-primary');
+      await renderStudentPortal(mainEl, examId);
+    }
+  }
+
+  navStudent.addEventListener('click', (e) => {
+    e.preventDefault();
+    window.history.pushState({}, '', '?');
+    route();
+  });
+
+  navAdmin.addEventListener('click', (e) => {
+    e.preventDefault();
+    window.history.pushState({}, '', '?mode=admin');
+    route();
+  });
+
+  window.addEventListener('popstate', route);
+  await route();
+}
+
+bootstrap();
