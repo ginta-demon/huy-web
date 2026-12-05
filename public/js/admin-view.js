@@ -357,7 +357,8 @@ function renderExamsTab(root, exams, onReload) {
       importedPageAssets.forEach((page) => {
         const pageWords = new Set(normalize(page.text).split(/\s+/).filter(Boolean));
         const score = promptWords.reduce((count, word) => count + (pageWords.has(word) ? 1 : 0), 0);
-        const found = (page.questionCrops || []).find((candidate) => candidate.number === questionNumber);
+        const found = (page.promptCrops || []).find((candidate) => candidate.number === questionNumber) ||
+          (page.questionCrops || []).find((candidate) => candidate.number === questionNumber);
         if (found && score > cropScore) {
           cropScore = score;
           crop = found;
@@ -366,6 +367,7 @@ function renderExamsTab(root, exams, onReload) {
       if (crop?.imageUrl) {
         return {
           ...question,
+          prompt: 'Xem nội dung câu hỏi trong hình bên dưới.',
           imageUrl: crop.imageUrl
         };
       }
@@ -499,7 +501,7 @@ function renderExamsTab(root, exams, onReload) {
             ${
               q.type === 'mcq'
                 ? `<div class="muted" style="font-size:0.875rem; margin-top:0.25rem;">
-                    ${q.options.map((o, oi) => `${oi === q.correctIndex ? '✅ ' : ''}${letters[oi]}. ${escapeHtml(o)}`).join(' • ')}
+                    ${q.options.map((o, oi) => `${oi === q.correctIndex ? '✅ ' : ''}${letters[oi]}. ${renderPromptHtml(o)}`).join(' • ')}
                   </div>`
                 : q.type === 'true_false'
                 ? `<div class="muted" style="font-size:0.875rem; margin-top:0.25rem;">

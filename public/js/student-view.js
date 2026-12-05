@@ -514,7 +514,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
                     data-qid="${escapeHtml(q.id)}"
                     ${curChoice === opt.origIdx ? 'checked' : ''}
                   >
-                  <span><strong>${letters[dispIdx] || dispIdx + 1}.</strong> ${escapeHtml(opt.text)}</span>
+                  <span><strong>${letters[dispIdx] || dispIdx + 1}.</strong> ${renderPromptHtml(opt.text)}</span>
                 </label>
               `
                 )
@@ -830,8 +830,8 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
                   </span>
                 </div>
                 <p class="muted" style="margin-top:0.4rem;">
-                  Em chọn: <strong>${ans !== undefined ? `${letters[ans]}. ${escapeHtml(q.options?.[ans] || '')}` : 'Chưa chọn'}</strong>
-                  ${!graded.isCorrect ? ` • Đáp án đúng: <strong>${letters[q.correctIndex]}. ${escapeHtml(q.options?.[q.correctIndex] || '')}</strong>` : ''}
+                  Em chọn: <strong>${ans !== undefined ? `${letters[ans]}. ${renderPromptHtml(q.options?.[ans] || '')}` : 'Chưa chọn'}</strong>
+                  ${!graded.isCorrect ? ` • Đáp án đúng: <strong>${letters[q.correctIndex]}. ${renderPromptHtml(q.options?.[q.correctIndex] || '')}</strong>` : ''}
                 </p>
                 ${expHtml}
               </div>

@@ -37,14 +37,26 @@ function extractStructuredOptions(textItems) {
 
       const top = values.filter((value) => value.y > label.y + 3);
       const bottom = values.filter((value) => value.y < label.y - 3);
-      if (top.length && bottom.length) {
-        const numerator = top.map((value) => value.text.trim()).join('');
-        const denominator = bottom.map((value) => value.text.trim()).join('');
-        return `${label.text.trim()} $\\frac{${numerator}}{${denominator}}$`;
-      }
       const middle = values.filter((value) => Math.abs(value.y - label.y) <= 3);
       const inline = middle.map((value) => value.text.trim()).join(' ');
-      return `${label.text.trim()} ${inline || values.map((value) => value.text.trim()).join(' ')}`.trim();
+      if (top.length && bottom.length && Math.min(...top.map((item) => item.y - label.y)) >= 7 &&
+          Math.min(...bottom.map((item) => label.y - item.y)) >= 7) {
+        const numerator = top.map((value) => value.text.trim()).join('');
+        const denominator = bottom.map((value) => value.text.trim()).join('');
+        const suffix = inline ? ` ${inline}` : '';
+        return `${label.text.trim()} $\\frac{${numerator}}{${denominator}}$${suffix}`;
+      }
+      let expression = '';
+      [...values].sort((a, b) => a.x - b.x || b.y - a.y).forEach((value) => {
+        const script = value.text.trim();
+        if (!script) return;
+        if (value.y > label.y + 3 && expression) expression = `${expression}^{${script}}`;
+        else expression += `${expression ? ' ' : ''}${script}`;
+      });
+      const katexExpression = expression.includes('^{')
+        ? `$${expression.replace(/−/g, '-').replace(/\b(?:sin|cos|tan|log|ln)\b/g, '\\$&')}$`
+        : expression;
+      return `${label.text.trim()} ${katexExpression}`.trim();
     });
     if (lines.some((line) => line.length <= 3)) continue;
     rowExcluded.forEach((id) => excluded.add(id));
@@ -83,10 +95,10 @@ function findGraphicBounds(imageData, width, height, questionItems, viewport, sc
   const stride = 2;
   for (let y = 0; y < height; y += stride) {
     for (let x = 0; x < width; x += stride) {
-      const offset = (y * width + x) * 4;
-      const red = imageData[offset];
-      const green = imageData[offset + 1];
-      const blue = imageData[offset + 2];
+      const pixelOffset = (y * width + x) * 4;
+      const red = imageData[pixelOffset];
+      const green = imageData[pixelOffset + 1];
+      const blue = imageData[pixelOffset + 2];
       if (red > 225 && green > 225 && blue > 225) continue;
       const pageX = x + offset.left;
       const pageY = y + offset.top;
@@ -267,9 +279,10 @@ export async function extractPdfData(file) {
     const pageText = pageLines.join('\n');
     let imageUrl = '';
     let questionCrops = [];
+    let promptCrops = [];
     try {
       const viewport = page.getViewport({ scale: 1 });
-      const maxWidth = 800;
+      const maxWidth = 1100;
       const scale = viewport.width > maxWidth ? maxWidth / viewport.width : 1;
       const renderViewport = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
@@ -377,11 +390,75 @@ export async function extractPdfData(file) {
           height: componentCanvas.height
         };
       }).filter(Boolean);
+
+      promptCrops = markers.map((marker, index) => {
+        const nextMarker = markers[index + 1];
+        const optionItem = textItems
+          .filter((item) =>
+            item.y < marker.item.y &&
+            (!nextMarker || item.y > nextMarker.item.y) &&
+            /^A\.$/.test(item.text.trim())
+          )
+          .sort((a, b) => b.y - a.y)[0];
+        const solutionItem = textItems
+          .filter((item) =>
+            item.y < marker.item.y &&
+            (!nextMarker || item.y > nextMarker.item.y) &&
+            /^(?:Lời giải|Loi giai)\b/i.test(item.text)
+          )
+          .sort((a, b) => b.y - a.y)[0];
+        const promptBottomPdfY = optionItem?.y + 8 || solutionItem?.y + 8 ||
+          (nextMarker ? nextMarker.item.y + 8 : 0);
+        const promptItems = textItems.filter((item) =>
+          item.y <= marker.item.y + 12 &&
+          item.y >= promptBottomPdfY &&
+          (!nextMarker || item.y > nextMarker.item.y)
+        );
+        const promptText = promptItems.map((item) => item.text).join(' ');
+        const referencesVisual = /(?:hình|đồ\s*thị|biểu\s+đồ|bảng\s+biến\s+thiên|phần\s+tô\s+màu|đường\s+cong)/i.test(promptText);
+        const hasComplexMath = promptItems.some((item) =>
+          (item.height > 0 && item.height < 11 && /[\dA-Za-z]|[π∑∫√∞≤≥±≠]/.test(item.text)) ||
+          /[∫√∑≤≥π]/.test(item.text)
+        );
+        if (!referencesVisual && !hasComplexMath) return null;
+
+        const topPoint = viewport.convertToViewportPoint(marker.item.x, marker.item.y);
+        const bottomPoint = viewport.convertToViewportPoint(marker.item.x, promptBottomPdfY);
+        const cropLeft = Math.max(0, Math.round(Math.min(topPoint[0], bottomPoint[0]) - 8));
+        const cropTop = Math.max(0, Math.round(Math.min(topPoint[1], bottomPoint[1]) - 10));
+        const cropRight = canvas.width;
+        const cropBottom = Math.min(canvas.height, Math.round(Math.max(topPoint[1], bottomPoint[1]) - 5));
+        const cropWidth = cropRight - cropLeft;
+        const cropHeight = cropBottom - cropTop;
+        if (cropWidth < 180 || cropHeight < 15) return null;
+
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = cropWidth;
+        cropCanvas.height = cropHeight;
+        cropCanvas.getContext('2d', { alpha: false }).drawImage(
+          canvas,
+          cropLeft,
+          cropTop,
+          cropWidth,
+          cropHeight,
+          0,
+          0,
+          cropWidth,
+          cropHeight
+        );
+        return {
+          number: marker.number,
+          pageNumber,
+          imageUrl: cropCanvas.toDataURL('image/jpeg', 0.68),
+          width: cropWidth,
+          height: cropHeight
+        };
+      }).filter(Boolean);
     } catch {
       imageUrl = '';
     }
 
-    pages.push({ number: pageNumber, text: pageText, imageUrl, questionCrops });
+    pages.push({ number: pageNumber, text: pageText, imageUrl, questionCrops, promptCrops });
   }
 
   return {
