@@ -347,7 +347,25 @@ function renderExamsTab(root, exams, onReload) {
       .replace(/[^a-z0-9]+/g, ' ')
       .trim();
 
-    const attached = questions.map((question) => {
+    const attached = questions.map((question, questionIndex) => {
+      const numberMatch =
+        String(question.prompt || '').match(/Câu\s*(\d+)/i) ||
+        String(question.id || '').match(/q(\d+)/i);
+      const questionNumber = numberMatch ? Number(numberMatch[1]) : questionIndex + 1;
+      let crop = null;
+      importedPageAssets.forEach((page) => {
+        const found = (page.questionCrops || []).find((candidate) => candidate.number === questionNumber);
+        if (found) crop = found;
+      });
+      if (crop?.imageUrl) {
+        usedPages.set(crop.pageNumber, { number: crop.pageNumber, imageUrl: crop.imageUrl });
+        return {
+          ...question,
+          pageNumber: crop.pageNumber,
+          imageUrl: crop.imageUrl
+        };
+      }
+
       const prompt = normalize(question.prompt).split(/\s+/).filter(Boolean);
       let bestPage = null;
       let bestScore = 0;

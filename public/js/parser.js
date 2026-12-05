@@ -25,6 +25,7 @@ export function parseQuizContent(rawText, filename = '') {
 export function normalizeDocumentText(rawText) {
   return String(rawText || '')
     .replace(/\r/g, '')
+    .replace(/(?:^|\n)\s*(?:Lời giải|Loi giai)[^\n]*[\s\S]*?(?=(?:\n\s*Câu\s*\d+\s*[.:)]|\n\s*PHẦN\s+[IVX0-9]+\.?|$))/gi, '\n')
     .replace(/^(PHẦN\s+(?:III|IV|II|I)\.[^\n]*)$/gim, (match) => `\n${match.trim()}\n`)
     .replace(/(?:^|\n)\s*Câu\s*(\d+)\s*[.:]/gim, '\nCâu $1:')
     .replace(/(?:^|\n)\s*(Câu\s+\d+)\s*[.]/gim, '\n$1:')
@@ -386,6 +387,7 @@ function parseSingleTextBlock(lines, section, idx) {
     if (tfItems.length >= 2 && sectionLooksTrueFalse) type = 'true_false';
     else if (options.length >= 2) type = 'mcq';
     else if (correctShort) type = 'short_answer';
+    else if (idx >= 35 && !options.length && !tfItems.length) type = 'short_answer';
     else type = 'essay';
   }
 

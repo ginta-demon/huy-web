@@ -44,6 +44,7 @@ export async function extractPdfData(file) {
     const page = await pdf.getPage(pageNumber);
     const content = await page.getTextContent();
     const rows = new Map();
+    const textItems = [];
 
     for (const item of content.items) {
       if (!item.str) continue;
@@ -52,6 +53,12 @@ export async function extractPdfData(file) {
       rows.get(y).push({
         x: item.transform[4],
         text: item.str
+      });
+      textItems.push({
+        x: item.transform[4],
+        y: item.transform[5],
+        text: item.str,
+        height: Math.abs(item.height || item.transform[3] || 12)
       });
     }
 
@@ -68,6 +75,7 @@ export async function extractPdfData(file) {
 
     const pageText = pageLines.join('\n');
     let imageUrl = '';
+    let questionCrops = [];
     try {
       const viewport = page.getViewport({ scale: 1 });
       const maxWidth = 800;
@@ -79,11 +87,54 @@ export async function extractPdfData(file) {
       const context = canvas.getContext('2d', { alpha: false });
       await page.render({ canvasContext: context, viewport: renderViewport }).promise;
       imageUrl = canvas.toDataURL('image/jpeg', 0.42);
+
+      const markers = textItems
+        .map((item) => {
+          const match = item.text.match(/Câu\s*(\d+)/i);
+          return match ? { number: Number(match[1]), item } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.item.y - a.item.y);
+
+      const cropMargin = 10;
+      questionCrops = markers.map((marker, index) => {
+        const topPdfY = marker.item.y;
+        const nextMarker = markers[index + 1];
+        const solutionItem = textItems
+          .filter((item) =>
+            item.y < marker.item.y &&
+            (!nextMarker || item.y >= nextMarker.item.y) &&
+            /(?:Lời giải|Loi giai|Chọn\s+[A-D])/i.test(item.text)
+          )
+          .sort((a, b) => b.y - a.y)[0];
+        const bottomPdfY = solutionItem ? solutionItem.y + 8 : (nextMarker ? nextMarker.item.y - 18 : 0);
+        const topPoint = viewport.convertToViewportPoint(marker.item.x, topPdfY);
+        const bottomPoint = viewport.convertToViewportPoint(marker.item.x, bottomPdfY);
+        const left = Math.max(0, Math.round(Math.min(topPoint[0], bottomPoint[0]) - cropMargin));
+        const top = Math.max(0, Math.round(Math.min(topPoint[1], bottomPoint[1]) - cropMargin));
+        const right = Math.min(canvas.width, Math.round(canvas.width - (cropMargin * scale)));
+        const bottom = Math.min(canvas.height, Math.round(Math.max(topPoint[1], bottomPoint[1]) + 18 * scale));
+
+        const width = Math.max(1, right - left);
+        const height = Math.max(1, bottom - top);
+        if (height < 25 || width < 100) return null;
+
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = width;
+        cropCanvas.height = height;
+        const cropContext = cropCanvas.getContext('2d', { alpha: false });
+        cropContext.drawImage(canvas, left, top, width, height, 0, 0, width, height);
+        return {
+          number: marker.number,
+          pageNumber,
+          imageUrl: cropCanvas.toDataURL('image/jpeg', 0.62)
+        };
+      }).filter(Boolean);
     } catch {
       imageUrl = '';
     }
 
-    pages.push({ number: pageNumber, text: pageText, imageUrl });
+    pages.push({ number: pageNumber, text: pageText, imageUrl, questionCrops });
   }
 
   return {
