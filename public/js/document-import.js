@@ -70,7 +70,7 @@ export async function extractPdfData(file) {
     let imageUrl = '';
     try {
       const viewport = page.getViewport({ scale: 1 });
-      const maxWidth = 1100;
+      const maxWidth = 800;
       const scale = viewport.width > maxWidth ? maxWidth / viewport.width : 1;
       const renderViewport = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
@@ -78,7 +78,7 @@ export async function extractPdfData(file) {
       canvas.height = Math.ceil(renderViewport.height);
       const context = canvas.getContext('2d', { alpha: false });
       await page.render({ canvasContext: context, viewport: renderViewport }).promise;
-      imageUrl = canvas.toDataURL('image/jpeg', 0.62);
+      imageUrl = canvas.toDataURL('image/jpeg', 0.42);
     } catch {
       imageUrl = '';
     }

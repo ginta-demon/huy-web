@@ -2,7 +2,7 @@ import { initBackend, isCloudMode } from './store.js';
 import { renderStudentPortal } from './student-view.js';
 import { renderAdminPortal } from './admin-view.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 
 async function bootstrap() {
   const modePill = document.getElementById('backend-mode-pill');

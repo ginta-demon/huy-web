@@ -159,16 +159,18 @@ export async function initBackend() {
   }
   if (fb) return { mode: 'cloud' };
 
-  const [modApp, modAuth, modFs] = await Promise.all([
+  const [modApp, modAuth, modFs, modStorage] = await Promise.all([
     import('https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js'),
     import('https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js'),
-    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js')
+    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js'),
+    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-storage.js')
   ]);
 
   const app = modApp.initializeApp(FIREBASE_CONFIG);
   const auth = modAuth.getAuth(app);
   const db = modFs.getFirestore(app);
-  fb = { app, auth, db, modAuth, modFs };
+  const storage = modStorage.getStorage(app);
+  fb = { app, auth, db, storage, modAuth, modFs, modStorage };
   return { mode: 'cloud' };
 }
 
@@ -290,21 +292,91 @@ export async function getExamById(examId, { bypassCache = false } = {}) {
   return exam;
 }
 
+function dataUrlToBlob(dataUrl) {
+  const match = String(dataUrl).match(/^data:(image\/[^;]+)[;,]/i);
+  const contentType = match?.[1] || 'image/jpeg';
+  const [header, payload] = String(dataUrl).split(',', 2);
+  if (!payload) throw new Error('Dữ liệu hình ảnh không hợp lệ.');
+  if (header.includes(';base64')) {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: contentType });
+  }
+  return new Blob([decodeURIComponent(payload)], { type: contentType });
+}
+
+async function uploadDataUrl(examId, dataUrl, key) {
+  if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return dataUrl;
+  const blob = dataUrlToBlob(dataUrl);
+  const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, '-');
+  const storageRef = fb.modStorage.ref(fb.storage, `exam-assets/${examId}/${safeKey}.jpg`);
+  await fb.modStorage.uploadBytes(storageRef, blob, {
+    contentType: blob.type || 'image/jpeg',
+    cacheControl: 'public,max-age=31536000'
+  });
+  recordUsage({ writes: 1 });
+  return fb.modStorage.getDownloadURL(storageRef);
+}
+
+async function moveEmbeddedImagesToStorage(examId, examData) {
+  if (!fb) return examData;
+  const cache = new Map();
+  const upload = async (dataUrl, key) => {
+    if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return dataUrl;
+    if (!cache.has(dataUrl)) cache.set(dataUrl, await uploadDataUrl(examId, dataUrl, key));
+    return cache.get(dataUrl);
+  };
+
+  const pageAssets = [];
+  for (let i = 0; i < (examData.pageAssets || []).length; i++) {
+    const page = examData.pageAssets[i];
+    pageAssets.push({
+      ...page,
+      imageUrl: await upload(page.imageUrl, `page-${page.number || i + 1}`)
+    });
+  }
+
+  const questions = [];
+  for (let i = 0; i < (examData.questions || []).length; i++) {
+    const question = examData.questions[i];
+    let prompt = String(question.prompt || '');
+    for (const dataUrl of prompt.match(/data:image\/[^)\s"'<>]+/gi) || []) {
+      const uploadedUrl = await upload(dataUrl, `question-${i + 1}-prompt`);
+      prompt = prompt.replace(dataUrl, uploadedUrl);
+    }
+    questions.push({
+      ...question,
+      prompt,
+      imageUrl: await upload(question.imageUrl, `question-${i + 1}`)
+    });
+  }
+  return { ...examData, pageAssets, questions };
+}
+
 export async function saveExam(examData) {
   await initBackend();
   const id = examData.id || `exam-${Date.now().toString(36)}`;
+  const storageExam = await moveEmbeddedImagesToStorage(id, examData);
   const payload = {
-    title: examData.title.trim(),
-    description: (examData.description || '').trim(),
-    timeLimitMinutes: Number(examData.timeLimitMinutes) || 0,
-    isPublished: Boolean(examData.isPublished),
-    shuffleQuestions: examData.shuffleQuestions === true,
-    shuffleOptions: Boolean(examData.shuffleOptions),
-    questions: examData.questions || [],
-    pageAssets: Array.isArray(examData.pageAssets) ? examData.pageAssets : [],
-    createdAt: examData.createdAt || new Date().toISOString(),
+    title: storageExam.title.trim(),
+    description: (storageExam.description || '').trim(),
+    timeLimitMinutes: Number(storageExam.timeLimitMinutes) || 0,
+    isPublished: Boolean(storageExam.isPublished),
+    shuffleQuestions: storageExam.shuffleQuestions === true,
+    shuffleOptions: Boolean(storageExam.shuffleOptions),
+    questions: storageExam.questions || [],
+    pageAssets: Array.isArray(storageExam.pageAssets) ? storageExam.pageAssets : [],
+    createdAt: storageExam.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
+
+  if (fb) {
+    const payloadSize = new Blob([JSON.stringify(payload)]).size;
+    if (payloadSize > 900 * 1024) {
+      throw new Error('Dữ liệu đề vẫn vượt giới hạn lưu trữ (khuyến nghị tối đa 900 KB). Hãy giảm số trang hình hoặc tách đề thành các file nhỏ hơn.');
+    }
+  }
 
   if (!fb) {
     const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
