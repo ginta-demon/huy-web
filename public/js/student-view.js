@@ -9,7 +9,8 @@ import {
   renderMath,
   formatDuration,
   initFormValidation,
-  enableDialogBackdropClose
+  enableDialogBackdropClose,
+  renderPromptHtml
 } from './ui-helpers.js';
 
 const DRAFT_PREFIX = 'huyquiz_draft_v1_';
@@ -398,7 +399,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           <article class="question-card" id="card-${escapeHtml(q.id)}">
             <div class="field" style="margin-block-end:0;">
               <label for="ans-${escapeHtml(q.id)}">
-                Câu ${idx + 1} (${q.points} điểm - Tự luận): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
+                Câu ${idx + 1} (${q.points} điểm - Tự luận): <span style="font-weight:500;">${renderPromptHtml(stripAnswerMetadata(q.prompt))}</span>
               </label>
               ${imgHtml}
               <textarea
@@ -419,7 +420,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           <article class="question-card" id="card-${escapeHtml(q.id)}">
             <div class="field" style="margin-block-end:0;">
               <label for="ans-${escapeHtml(q.id)}">
-                Câu ${idx + 1} (${q.points} điểm - Trả lời ngắn): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
+                Câu ${idx + 1} (${q.points} điểm - Trả lời ngắn): <span style="font-weight:500;">${renderPromptHtml(stripAnswerMetadata(q.prompt))}</span>
               </label>
               ${imgHtml}
               <input
@@ -443,7 +444,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           <article class="question-card" id="card-${escapeHtml(q.id)}">
             <fieldset class="question-fieldset">
               <legend class="question-legend">
-                Câu ${idx + 1} (${q.points} điểm - Đúng / Sai): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
+                Câu ${idx + 1} (${q.points} điểm - Đúng / Sai): <span style="font-weight:500;">${renderPromptHtml(stripAnswerMetadata(q.prompt))}</span>
               </legend>
               ${imgHtml}
               <div class="tf-list">
@@ -451,7 +452,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
                   .map(
                     (it, itemIdx) => `
                   <div class="tf-row">
-                    <span class="tf-text"><strong>${subLetters[itemIdx] || itemIdx + 1})</strong> ${escapeHtml(stripAnswerMetadata(it.text))}</span>
+                    <span class="tf-text"><strong>${subLetters[itemIdx] || itemIdx + 1})</strong> ${renderPromptHtml(stripAnswerMetadata(it.text))}</span>
                     <div class="tf-choices">
                       <label class="tf-pill">
                         <input type="radio" name="${escapeHtml(q.id)}_${itemIdx}" value="true" data-qid="${escapeHtml(q.id)}" data-tf-idx="${itemIdx}" ${curObj[itemIdx] === true ? 'checked' : ''}>
@@ -478,7 +479,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
         <article class="question-card" id="card-${escapeHtml(q.id)}">
           <fieldset class="question-fieldset">
             <legend class="question-legend">
-              Câu ${idx + 1} (${q.points} điểm): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
+              Câu ${idx + 1} (${q.points} điểm): <span style="font-weight:500;">${renderPromptHtml(stripAnswerMetadata(q.prompt))}</span>
             </legend>
             ${imgHtml}
             <div class="option-list">
@@ -755,7 +756,7 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
             if (q.type === 'essay') {
               return `
                 <div class="question-card">
-                  <strong>Câu ${idx + 1} (Tự luận - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                  <strong>Câu ${idx + 1} (Tự luận - ${q.points}đ):</strong> ${renderPromptHtml(q.prompt)}
                   <p style="margin-top:0.5rem; white-space:pre-wrap;">Bài làm: ${escapeHtml(ans || '(Bỏ trống)')}</p>
                   ${expHtml}
                 </div>
@@ -766,7 +767,7 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
               return `
                 <div class="question-card" style="border-color:${graded.isCorrect ? '#a8dab5' : '#f3b5b0'};">
                   <div class="row-between">
-                    <strong>Câu ${idx + 1} (Trả lời ngắn - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                    <strong>Câu ${idx + 1} (Trả lời ngắn - ${q.points}đ):</strong> ${renderPromptHtml(q.prompt)}
                     <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-danger'}">${graded.auto}/${q.points}đ</span>
                   </div>
                   <p class="muted" style="margin-top:0.4rem;">
@@ -783,7 +784,7 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
               return `
                 <div class="question-card" style="border-color:${graded.isCorrect ? '#a8dab5' : '#f5d07a'};">
                   <div class="row-between">
-                    <strong>Câu ${idx + 1} (Đúng/Sai - ${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                    <strong>Câu ${idx + 1} (Đúng/Sai - ${q.points}đ):</strong> ${renderPromptHtml(q.prompt)}
                     <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-warning'}">${graded.auto}/${q.points}đ</span>
                   </div>
                   <div class="stack" style="gap:0.3rem; margin-top:0.5rem; font-size:0.9rem;">
@@ -791,7 +792,7 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
                       .map((it, i) => {
                         const chosen = ans?.[i];
                         const ok = chosen === it.correct;
-                        return `<div>${ok ? '✅' : '❌'} <strong>${subLetters[i]})</strong> ${escapeHtml(it.text)} — Chọn: <strong>${chosen === true ? 'Đúng' : chosen === false ? 'Sai' : 'Chưa chọn'}</strong> (Đáp án: <strong>${it.correct ? 'Đúng' : 'Sai'}</strong>)</div>`;
+                        return `<div>${ok ? '✅' : '❌'} <strong>${subLetters[i]})</strong> ${renderPromptHtml(stripAnswerMetadata(it.text))} — Chọn: <strong>${chosen === true ? 'Đúng' : chosen === false ? 'Sai' : 'Chưa chọn'}</strong> (Đáp án: <strong>${it.correct ? 'Đúng' : 'Sai'}</strong>)</div>`;
                       })
                       .join('')}
                   </div>
@@ -803,7 +804,7 @@ function renderSubmissionResult(container, exam, sub, autoExpired, hasEssay) {
             return `
               <div class="question-card" style="border-color:${graded.isCorrect ? '#a8dab5' : '#f3b5b0'};">
                 <div class="row-between">
-                  <strong>Câu ${idx + 1} (${q.points}đ): ${escapeHtml(q.prompt)}</strong>
+                  <strong>Câu ${idx + 1} (${q.points}đ):</strong> ${renderPromptHtml(q.prompt)}
                   <span class="badge ${graded.isCorrect ? 'badge-success' : 'badge-danger'}">
                     ${graded.isCorrect ? 'Đúng' : 'Sai'}
                   </span>

@@ -20,7 +20,8 @@ import {
   formatDateTime,
   showToast,
   initFormValidation,
-  enableDialogBackdropClose
+  enableDialogBackdropClose,
+  renderPromptHtml
 } from './ui-helpers.js';
 
 const SAMPLE_QUIZ_TEXT = `PHẦN I. Trắc nghiệm nhiều phương án lựa chọn
@@ -391,7 +392,7 @@ function renderExamsTab(root, exams, onReload) {
             (q, i) => `
           <div class="question-card" style="padding:0.875rem;">
             ${q.section ? `<div class="muted" style="font-size:0.8rem; font-weight:700; margin-bottom:0.25rem;">${escapeHtml(q.section)}</div>` : ''}
-            <strong>Câu ${i + 1} (${q.points}đ - ${typeLabel[q.type] || 'Trắc nghiệm'}):</strong> ${escapeHtml(q.prompt)}
+            <strong>Câu ${i + 1} (${q.points}đ - ${typeLabel[q.type] || 'Trắc nghiệm'}):</strong> ${renderPromptHtml(q.prompt)}
             ${q.imageUrl ? `<div class="muted" style="font-size:0.82rem; margin-top:0.25rem;">🖼 Có hình minh họa đính kèm</div>` : ''}
             ${
               q.type === 'mcq'

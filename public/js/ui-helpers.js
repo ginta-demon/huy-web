@@ -7,6 +7,97 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+export function renderPromptHtml(text) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (!line) {
+      i++;
+      continue;
+    }
+
+    const markdownRows = [];
+    if (/^\|.*\|$/.test(line)) {
+      while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
+        markdownRows.push(lines[i].trim());
+        i++;
+      }
+      if (markdownRows.length >= 2) {
+        const parseRow = (row) =>
+          row
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split('|')
+            .map((cell) => cell.trim());
+        const header = parseRow(markdownRows[0]);
+        const separator = parseRow(markdownRows[1]).every((cell) => /^:?-+:?$/.test(cell));
+        if (separator) {
+          const body = markdownRows.slice(2).map(parseRow);
+          blocks.push(
+            `<div class="table-wrapper"><table class="data-table"><thead><tr>${header
+              .map((cell) => `<th>${escapeHtml(cell)}</th>`)
+              .join('')}</tr></thead><tbody>${body
+              .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
+              .join('')}</tbody></table></div>`
+          );
+          continue;
+        }
+      }
+      i--;
+    }
+
+    const keyValueRows = [];
+    if (/^-\s*.+:\s*.+/.test(line)) {
+      const keyValueStart = i;
+      while (i < lines.length) {
+        const row = lines[i].trim().match(/^-\s*(.+?):\s*(.+)$/);
+        if (!row || !row[2].includes('|')) break;
+        keyValueRows.push([row[1].trim(), row[2].split('|').map((cell) => cell.trim())]);
+        i++;
+      }
+      if (keyValueRows.length >= 2) {
+        const columnCount = keyValueRows[0][1].length;
+        const hasConsistentColumns = keyValueRows.every((row) => row[1].length === columnCount);
+        if (hasConsistentColumns) {
+          blocks.push(
+            `<div class="table-wrapper"><table class="data-table"><tbody>${keyValueRows
+              .map(
+                (row, rowIndex) =>
+                  `<tr>${rowIndex === 0 ? `<th scope="row">${escapeHtml(row[0])}</th>` : `<th scope="row">${escapeHtml(row[0])}</th>`}${row[1]
+                    .map((cell) => `<td>${escapeHtml(cell)}</td>`)
+                    .join('')}</tr>`
+              )
+              .join('')}</tbody></table></div>`
+          );
+          continue;
+        }
+      }
+      i = keyValueStart;
+    }
+
+    const imageMatch = line.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
+    if (imageMatch) {
+      blocks.push(
+        `<figure class="question-figure"><img src="${escapeHtml(imageMatch[2])}" alt="${escapeHtml(imageMatch[1])}" loading="lazy"></figure>`
+      );
+      i++;
+      continue;
+    }
+
+    if (line.startsWith('- ')) {
+      blocks.push(`<div style="margin-block:0.25rem;">${escapeHtml(line.replace(/^-\s*/, '• '))}</div>`);
+    } else {
+      blocks.push(`<div style="white-space:pre-line;">${escapeHtml(line)}</div>`);
+    }
+    i++;
+  }
+
+  return blocks.join('');
+}
+
 export function renderMath(root) {
   if (!root || typeof window.renderMathInElement !== 'function') return;
   try {

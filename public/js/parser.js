@@ -300,6 +300,11 @@ function normalizeQuestion(q, idx) {
   const validTypes = ['mcq', 'true_false', 'short_answer', 'essay'];
   const type = validTypes.includes(q.type) ? q.type : 'mcq';
   const options = Array.isArray(q.options) ? q.options.map((o) => String(o).trim()).filter(Boolean) : [];
+  const promptText = stripAnswerMetadata(q.prompt);
+  const markdownImage = promptText.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
+  const cleanedPrompt = promptText
+    .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/gi, '')
+    .trim();
   const items = Array.isArray(q.items)
     ? q.items.map((it) => ({
         text: stripAnswerMetadata(it.text),
@@ -311,8 +316,8 @@ function normalizeQuestion(q, idx) {
     id: q.id || `q${idx + 1}`,
     type,
     section: String(q.section || '').trim(),
-    prompt: stripAnswerMetadata(q.prompt),
-    imageUrl: sanitizeImageUrl(q.imageUrl),
+    prompt: cleanedPrompt,
+    imageUrl: sanitizeImageUrl(markdownImage?.[2] || q.imageUrl),
     options: type === 'mcq' ? options : [],
     correctIndex:
       type === 'mcq'
