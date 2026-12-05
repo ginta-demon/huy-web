@@ -22,6 +22,153 @@ export function parseQuizContent(rawText, filename = '') {
   return parsePlainTextQuiz(text);
 }
 
+export function normalizeDocumentText(rawText) {
+  return String(rawText || '')
+    .replace(/\r/g, '')
+    .replace(/^(PHẦN\s+(?:III|IV|II|I)\.[^\n]*)$/gim, (match) => `\n${match.trim()}\n`)
+    .replace(/(?:^|\n)\s*Câu\s*(\d+)\s*[.:]/gim, '\nCâu $1:')
+    .replace(/(?:^|\n)\s*(Câu\s+\d+)\s*[.]/gim, '\n$1:')
+    .replace(/(?:^|\n)\s*([a-d])\)\s*/gim, '\n$1) ')
+    .replace(/\s+([a-d])\)\s+/gim, '\n$1) ')
+    .replace(/(?:^|\s)([A-D])\.\s+(?=[^\n])/g, '\n$1. ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function splitDocumentIntoExams(rawText) {
+  const text = normalizeDocumentText(rawText);
+  const codeMatches = [...text.matchAll(/\bMã\s*đề\s*(\d{3,6})\b/gi)];
+  const starts = codeMatches
+    .map((match) => ({
+      code: match[1],
+      index: match.index,
+      following: text.slice(match.index, Math.min(text.length, match.index + 3000))
+    }))
+    .filter((item) => /PHẦN\s+I\b/i.test(item.following));
+
+  const uniqueStarts = [];
+  for (const item of starts) {
+    if (!uniqueStarts.length || uniqueStarts[uniqueStarts.length - 1].code !== item.code) {
+      uniqueStarts.push(item);
+    }
+  }
+
+  if (uniqueStarts.length < 2) return [];
+  return uniqueStarts.map((item, index) => {
+    let end = index + 1 < uniqueStarts.length ? uniqueStarts[index + 1].index : text.length;
+    if (index + 1 >= uniqueStarts.length) {
+      const answerMarker = text.search(/Đề[\\/]câu/i);
+      if (answerMarker >= item.index) end = answerMarker;
+    }
+    return {
+      code: item.code,
+      text: text.slice(item.index, end)
+    };
+  });
+}
+
+export function parseDocumentAnswerKeys(rawText) {
+  const text = normalizeDocumentText(rawText);
+  const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+  const keys = {};
+  const codeOrder = [];
+
+  for (const line of lines) {
+    const match = line.match(/^(\d{4})\s+(.+)$/);
+    if (!match) continue;
+    const code = match[1];
+    const letters = match[2].match(/\b[A-D]\b|\b[DS]\b/g) || [];
+    if (letters.length >= 12) {
+      codeOrder.push(code);
+      keys[code] = { letters: letters.slice(0, 21), shorts: [] };
+    }
+  }
+
+  const continuationIndex = lines.findIndex((line) =>
+    /3b\s+3c\s+3d\s+4a\s+4b\s+4c\s+4d/i.test(line)
+  );
+  if (continuationIndex >= 0) {
+    let rowIndex = 0;
+    for (let i = continuationIndex + 1; i < lines.length && rowIndex < codeOrder.length; i++) {
+      const line = lines[i];
+      if (/^(?:Mã đề|TRẢ|Xem thêm|SỞ|ĐỀ THI)/i.test(line)) break;
+      const tokens = line.match(/[A-D]|S|D|\d+(?:[,.]\d+)?/g) || [];
+      const tfTokens = tokens.filter((token) => /^([A-D]|S|D)$/i.test(token)).slice(0, 7);
+      const shortTokens = tokens
+        .filter((token) => /^\d+(?:[,.]\d+)?$/.test(token))
+        .slice(0, 6)
+        .map((value) => value.replace(',', '.'));
+      const code = codeOrder[rowIndex];
+      if (code && keys[code]) {
+        keys[code].letters.push(...tfTokens);
+        keys[code].shorts = shortTokens;
+      }
+      if (tfTokens.length || shortTokens.length) rowIndex++;
+    }
+  }
+
+  return keys;
+}
+
+export function applyAnswerKey(questions, answerKey) {
+  if (!answerKey) return questions;
+  let mcqIndex = 0;
+  let tfIndex = 0;
+  let shortIndex = 0;
+  const letters = answerKey.letters || [];
+  const shorts = answerKey.shorts || [];
+
+  return questions.map((question) => {
+    if (question.type === 'essay' && /PHẦN\s+II/i.test(question.section)) {
+      const matches = [...String(question.prompt || '').matchAll(/([a-d])\)\s*([\s\S]*?)(?=(?:[a-d]\)\s*)|$)/gi)];
+      const items = matches
+        .filter((match) => /^[a-d]$/i.test(match[1]))
+        .slice(0, 4)
+        .map((match, itemIndex) => {
+          const letter = letters[12 + tfIndex + itemIndex];
+          tfIndex++;
+          return {
+            text: match[2].replace(/\s+/g, ' ').trim(),
+            correct: /^D$/i.test(letter || '')
+          };
+        });
+      if (items.length >= 2) return { ...question, type: 'true_false', items };
+    }
+    if (question.type === 'essay' && /PHẦN\s+III/i.test(question.section)) {
+      const answer = shorts[shortIndex];
+      shortIndex++;
+      return answer
+        ? { ...question, type: 'short_answer', correctAnswer: answer }
+        : { ...question, type: 'short_answer', correctAnswer: '' };
+    }
+    if (question.type === 'mcq') {
+      const letter = letters[mcqIndex];
+      mcqIndex++;
+      return {
+        ...question,
+        correctIndex: /^[A-D]$/i.test(letter || '')
+          ? ['A', 'B', 'C', 'D'].indexOf(letter.toUpperCase())
+          : question.correctIndex
+      };
+    }
+    if (question.type === 'true_false') {
+      const start = tfIndex;
+      const items = (question.items || []).map((item, itemIndex) => {
+        const letter = letters[12 + start + itemIndex];
+        tfIndex++;
+        return { ...item, correct: /^D$/i.test(letter || '') };
+      });
+      return { ...question, items };
+    }
+    if (question.type === 'short_answer') {
+      const answer = shorts[shortIndex];
+      shortIndex++;
+      return answer ? { ...question, correctAnswer: answer } : question;
+    }
+    return question;
+  });
+}
+
 export function serializeQuestionsAsText(questions = []) {
   const sections = new Map();
 
@@ -181,7 +328,7 @@ function parseSingleTextBlock(lines, section, idx) {
     const ptsMatch = line.match(/^(?:Điểm|Diem|Points?)\s*[:.]\s*(\d+(?:\.\d+)?)/i);
     const imgMatch = line.match(/^(?:Hình|Hinh|Ảnh|Anh|Image)\s*[:.]\s*(.+)$/i);
     const expMatch = line.match(/^(?:Lời giải|Loi giai|Giải thích|Giai thich|Explanation)\s*[:.]\s*(.*)$/i);
-    const ansMatch = line.match(/^(?:Đáp án|Dap an|Đáp số|Dap so|Answer|Key)\s*[:.]\s*(.+)$/i);
+    const ansMatch = line.match(/^(?:Đáp án|Dap an|Đáp số|Dap so|Trả lời|Tra loi|Answer|Key)\s*[:.]\s*(.+)$/i);
     const mcqOptMatch = line.match(/^([A-D])\s*[.):]\s*(.+)$/);
     const tfItemMatch = line.match(/^([a-d])\)\s*(.+)$/i);
 

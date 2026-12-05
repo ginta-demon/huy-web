@@ -11,7 +11,13 @@ import {
   deleteSubmission,
   getUsageStats
 } from './store.js';
-import { parseQuizContent, serializeQuestionsAsText } from './parser.js';
+import {
+  parseQuizContent,
+  serializeQuestionsAsText,
+  splitDocumentIntoExams,
+  parseDocumentAnswerKeys,
+  applyAnswerKey
+} from './parser.js';
 import { extractDocumentText } from './document-import.js';
 import { gradeQuestion } from './student-view.js';
 import {
@@ -246,6 +252,7 @@ function renderExamsTab(root, exams, onReload) {
   let parsedQuestions = [];
   let editingExamId = '';
   let editingExamCreatedAt = '';
+  let pendingBatchImports = [];
 
   root.innerHTML = `
     <div class="stack">
@@ -331,6 +338,7 @@ function renderExamsTab(root, exams, onReload) {
   function resetExamEditor() {
     editingExamId = '';
     editingExamCreatedAt = '';
+    pendingBatchImports = [];
     form.reset();
     document.getElementById('new-exam-time').value = '15';
     document.getElementById('new-exam-published').checked = true;
@@ -374,9 +382,40 @@ function renderExamsTab(root, exams, onReload) {
       previewBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(`Không thể đọc file: ${err.message || 'Lỗi không xác định.'}`)}</div>`;
       return;
     }
+    pendingBatchImports = [];
+    const variants = /\.(pdf|docx?)$/i.test(file.name) ? splitDocumentIntoExams(rawTextEl.value) : [];
+    if (variants.length > 1) {
+      const answerKeys = parseDocumentAnswerKeys(rawTextEl.value);
+      pendingBatchImports = variants
+        .map((variant) => {
+          try {
+            const questions = applyAnswerKey(parseQuizContent(variant.text, 'batch.txt'), answerKeys[variant.code]);
+            return { code: variant.code, title: `Đề thi thử - Mã đề ${variant.code}`, text: variant.text, questions };
+          } catch {
+            return null;
+          }
+        })
+        .filter((item) => item && item.questions.length);
+
+      if (pendingBatchImports.length) {
+        rawTextEl.value = pendingBatchImports[0].text || rawTextEl.value;
+        document.getElementById('new-exam-title').value = pendingBatchImports[0].title;
+        document.getElementById('save-exam-btn').textContent = `Lưu tất cả ${pendingBatchImports.length} đề`;
+        previewParse();
+        previewBox.insertAdjacentHTML(
+          'afterbegin',
+          `<div class="alert alert-success">Nhận diện <strong>${pendingBatchImports.length}</strong> mã đề: ${pendingBatchImports
+            .map((item) => `${escapeHtml(item.code)} (${item.questions.length} câu)`)
+            .join(', ')}</div>`
+        );
+        return;
+      }
+    }
+
     if (!document.getElementById('new-exam-title').value) {
       document.getElementById('new-exam-title').value = file.name.replace(/\.[^.]+$/, '');
     }
+    document.getElementById('save-exam-btn').textContent = 'Lưu & Tạo link chia sẻ';
     previewParse();
   });
 
@@ -440,6 +479,35 @@ function renderExamsTab(root, exams, onReload) {
       form.querySelector(':invalid')?.focus();
       return;
     }
+
+    if (pendingBatchImports.length) {
+      try {
+        const common = {
+          description: document.getElementById('new-exam-desc').value,
+          timeLimitMinutes: Number(document.getElementById('new-exam-time').value) || 0,
+          isPublished: document.getElementById('new-exam-published').checked,
+          shuffleQuestions: document.getElementById('new-exam-shuffle-q').checked,
+          shuffleOptions: document.getElementById('new-exam-shuffle-opt').checked
+        };
+        const saved = [];
+        for (const item of pendingBatchImports) {
+          saved.push(await saveExam({
+            ...common,
+            title: item.title,
+            questions: item.questions
+          }));
+        }
+        showToast(`Đã lưu ${saved.length} đề thi!`);
+        pendingBatchImports = [];
+        document.getElementById('save-exam-btn').textContent = 'Lưu & Tạo link chia sẻ';
+        await onReload();
+      } catch (err) {
+        previewBox.style.display = 'flex';
+        previewBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(`Không thể lưu các đề: ${err.message || 'Lỗi không xác định.'}`)}</div>`;
+      }
+      return;
+    }
+
     if (!previewParse() || !parsedQuestions.length) return;
 
     try {
