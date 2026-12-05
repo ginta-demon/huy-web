@@ -5,12 +5,18 @@ const LOCAL_SUBMISSIONS_KEY = 'huyquiz_submissions_v2';
 const LOCAL_ADMIN_SESSION_KEY = 'huyquiz_admin_session_v2';
 const CHUNK_SIZE = 10;
 
-const firebaseConfig = fbConfigModule.firebaseConfig || fbConfigModule.default || {};
+const firebaseConfig =
+  fbConfigModule.firebaseConfig ||
+  fbConfigModule.FIREBASE_CONFIG ||
+  fbConfigModule.config ||
+  fbConfigModule.default ||
+  {};
 
 const hasValidFirebaseConfig = Boolean(
   firebaseConfig &&
     firebaseConfig.apiKey &&
     !String(firebaseConfig.apiKey).includes('YOUR_') &&
+    !String(firebaseConfig.apiKey).includes('REPLACE_') &&
     firebaseConfig.projectId
 );
 
@@ -18,11 +24,22 @@ let fbApp = null;
 let fbAuth = null;
 let fbDb = null;
 let fbMod = null;
+let cloudActive = false;
 let initPromise = null;
 
-async function ensureFirebase() {
-  if (!hasValidFirebaseConfig) return false;
-  if (fbDb && fbAuth) return true;
+/**
+ * Khởi tạo kết nối Firebase (nếu có cấu hình hợp lệ) hoặc tự động chuyển sang LocalStorage Demo Mode.
+ * Được export dưới tên initBackend để tương thích 100% với app.js.
+ */
+export async function initBackend() {
+  if (!hasValidFirebaseConfig) {
+    cloudActive = false;
+    return { mode: 'local', cloud: false };
+  }
+  if (fbDb && fbAuth) {
+    cloudActive = true;
+    return { mode: 'cloud', cloud: true };
+  }
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
@@ -37,18 +54,25 @@ async function ensureFirebase() {
       fbAuth = authPkg.getAuth(fbApp);
       fbDb = fsPkg.getFirestore(fbApp);
       fbMod = { ...authPkg, ...fsPkg };
-      return true;
+      cloudActive = true;
+      return { mode: 'cloud', cloud: true };
     } catch (err) {
       console.warn('Không khởi tạo được Firebase SDK, chuyển sang LocalStorage Mode:', err);
-      return false;
+      cloudActive = false;
+      return { mode: 'local', cloud: false };
     }
   })();
 
   return initPromise;
 }
 
+async function ensureFirebase() {
+  const res = await initBackend();
+  return Boolean(res?.cloud && fbDb && fbAuth);
+}
+
 export function isCloudMode() {
-  return hasValidFirebaseConfig;
+  return cloudActive || hasValidFirebaseConfig;
 }
 
 /* ==================== QUẢN LÝ PHIÊN ĐĂNG NHẬP ADMIN ==================== */
@@ -109,7 +133,7 @@ function writeLocalArray(key, arr) {
   localStorage.setItem(key, JSON.stringify(arr));
 }
 
-/* ==================== QUẢN LÝ ĐỀ THI (CÓ HỖ TRỢ QUESTION CHUNKS) ==================== */
+/* ==================== QUẢN LÝ ĐỀ THI (HỖ TRỢ QUESTION CHUNKS CHỐNG TRÀN 1MB) ==================== */
 
 async function hydrateExamChunks(examDoc) {
   if (!examDoc.isChunked || !(await ensureFirebase())) {
@@ -179,7 +203,6 @@ export async function saveExam(examDraft) {
       ? fbMod.doc(fbDb, 'exams', examDraft.id)
       : fbMod.doc(fbMod.collection(fbDb, 'exams'));
 
-    // Xóa các chunk cũ (nếu có) trước khi ghi bộ chunk mới
     const existingChunks = await fbMod.getDocs(
       fbMod.collection(fbDb, 'exams', examRef.id, 'questionChunks')
     );
@@ -228,7 +251,6 @@ export async function saveExam(examDraft) {
     return examRef.id;
   }
 
-  // LocalStorage Mode
   const all = readLocalArray(LOCAL_EXAMS_KEY);
   const examId = examDraft.id || `exam_${now}`;
   const record = {
