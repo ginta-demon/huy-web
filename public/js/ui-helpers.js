@@ -7,6 +7,143 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+const MATH_UNICODE_MAP = [
+  ['−', '\\\\-'],
+  ['∞', '\\infty'],
+  ['≠', '\\neq'],
+  ['≤', '\\le'],
+  ['≥', '\\ge'],
+  ['±', '\\pm'],
+  ['≈', '\\approx'],
+  ['×', '\\times'],
+  ['÷', '\\div'],
+  ['π', '\\pi'],
+  ['α', '\\alpha'],
+  ['β', '\\beta'],
+  ['γ', '\\gamma'],
+  ['δ', '\\delta'],
+  ['θ', '\\theta'],
+  ['ω', '\\omega'],
+  ['Δ', '\\Delta'],
+  ['Ω', '\\Omega'],
+  ['∈', '\\in'],
+  ['∉', '\\notin'],
+  ['⊂', '\\subset'],
+  ['∪', '\\cup'],
+  ['∩', '\\cap'],
+  ['∀', '\\forall'],
+  ['∃', '\\exists'],
+  ['ℝ', '\\mathbb{R}'],
+  ['ℕ', '\\mathbb{N}'],
+  ['ℤ', '\\mathbb{Z}'],
+  ['⊥', '\\perp'],
+  ['→', '\\to'],
+  ['⇒', '\\Rightarrow'],
+  ['⇔', '\\Leftrightarrow'],
+  ['∫', '\\int'],
+  ['∑', '\\sum'],
+  ['√', '\\sqrt']
+];
+
+export function normalizeMathText(input) {
+  let text = String(input || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\r/g, '')
+    .replace(/\u2212/g, '−');
+
+  return text.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g).map((part) => {
+    if (!part.startsWith('$')) {
+      return MATH_UNICODE_MAP.reduce(
+        (value, [symbol, command]) =>
+          value.replaceAll(symbol, symbol === '√' ? '$\\sqrt{}$' : `$${command}$`),
+        part
+      );
+    }
+
+    const display = part.startsWith('$$');
+    const inner = display ? part.slice(2, -2) : part.slice(1, -1);
+    if (!display && /[À-ỹ]/.test(inner) && !inner.includes('\\text{')) return inner;
+    const normalized = MATH_UNICODE_MAP.reduce(
+      (value, [symbol, command]) => value.replaceAll(symbol, ` ${command} `),
+      inner
+    )
+      .replace(/\\sqrt(?!\s*(?:\{|\[|[A-Za-z0-9\\]))/g, '\\sqrt{}')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    return display ? `$$${normalized}$$` : `$${normalized}$`;
+  }).join('');
+}
+
+export function formatQuestionHtml(rawText) {
+  const tables = [];
+  let value = String(rawText || '').replace(
+    /<table\b[^>]*class=["'][^"']*\bmath-table\b[^"']*["'][^>]*>[\s\S]*?<\/table>/gi,
+    (table) => {
+      const token = `@@MATH_TABLE_${tables.length}@@`;
+      const template = document.createElement('template');
+      template.innerHTML = table;
+      const safeTable = template.content.querySelector('table');
+      safeTable.querySelectorAll('*').forEach((node) => {
+        [...node.attributes].forEach((attribute) => {
+          if (!['class', 'colspan', 'rowspan'].includes(attribute.name)) {
+            node.removeAttribute(attribute.name);
+          }
+        });
+        if (!['TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR'].includes(node.tagName)) {
+          node.remove();
+        }
+      });
+      tables.push(safeTable.outerHTML);
+      return token;
+    }
+  );
+  value = escapeHtml(value).replace(/\n/g, '<br>');
+  tables.forEach((table, index) => {
+    value = value.replace(`@@MATH_TABLE_${index}@@`, table);
+  });
+  return value;
+}
+
+export const formatRichQuestionHtml = formatQuestionHtml;
+
+export function renderMathSafe(container) {
+  renderMath(container);
+}
+
+export async function compressImageToWebp(blobOrDataUrl, maxWidth = 900, quality = 0.88) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    let objectUrl = '';
+    image.onload = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      let width = image.naturalWidth || image.width;
+      let height = image.naturalHeight || image.height;
+      if (width > maxWidth) {
+        height = Math.round((height * maxWidth) / width);
+        width = maxWidth;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { alpha: false });
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+      resolve(canvas.toDataURL('image/webp', quality));
+    };
+    image.onerror = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      reject(new Error('Không thể xử lý hình ảnh đính kèm.'));
+    };
+    if (blobOrDataUrl instanceof Blob) {
+      objectUrl = URL.createObjectURL(blobOrDataUrl);
+      image.src = objectUrl;
+    } else {
+      image.src = blobOrDataUrl;
+    }
+  });
+}
+
 export function renderPromptHtml(text) {
   const lines = String(text || '').replace(/\r/g, '').split('\n');
   const blocks = [];
@@ -22,6 +159,18 @@ export function renderPromptHtml(text) {
   while (i < lines.length) {
     const line = lines[i].trim();
     if (!line) {
+      i++;
+      continue;
+    }
+
+    if (/^<table\b/i.test(line)) {
+      const tableLines = [];
+      while (i < lines.length) {
+        tableLines.push(lines[i].trim());
+        if (/<\/table>/i.test(lines[i])) break;
+        i++;
+      }
+      blocks.push(`<div class="question-rich-content">${formatQuestionHtml(tableLines.join('\n'))}</div>`);
       i++;
       continue;
     }

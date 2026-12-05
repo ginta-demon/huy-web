@@ -89,9 +89,13 @@ service cloud.firestore {
 
     function isValidExam(data) {
       return hasOnlyAllowedFields([
-          'title', 'description', 'isPublished', 'timeLimitMinutes',
+          'title', 'description', 'isPublished', 'published',
+          'timeLimitMinutes', 'durationMinutes',
           'questions', 'shuffleQuestions', 'shuffleOptions',
-          'pageAssets', 'createdAt', 'updatedAt', 'createdBy'
+          'showSolutionAfterSubmit',
+          'questionCount', 'questionChunkCount', 'pageAssets',
+          'isChunked', 'chunkCount',
+          'createdAt', 'updatedAt', 'createdBy'
         ]) &&
         hasRequiredFields(['title', 'isPublished', 'timeLimitMinutes', 'questions']) &&
         isValidString(data.title, 1, 200) &&
@@ -101,8 +105,14 @@ service cloud.firestore {
         data.timeLimitMinutes >= 0 &&
         data.timeLimitMinutes <= 600 &&
         data.questions is list &&
-        data.questions.size() >= 1 &&
+        data.questions.size() >= 0 &&
         data.questions.size() <= 200 &&
+        (!('questionCount' in data) || (data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 200)) &&
+        (!('questionChunkCount' in data) || (data.questionChunkCount is int && data.questionChunkCount >= 0 && data.questionChunkCount <= 20)) &&
+        (!('isChunked' in data) || data.isChunked is bool) &&
+        (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20)) &&
+        ((data.questions.size() > 0) ||
+          (data.questionChunkCount is int && data.questionChunkCount > 0 && data.questionCount > 0)) &&
         (!('shuffleQuestions' in data) || data.shuffleQuestions is bool) &&
         (!('shuffleOptions' in data) || data.shuffleOptions is bool) &&
         (!('pageAssets' in data) || (data.pageAssets is list && data.pageAssets.size() <= 500)) &&
@@ -154,13 +164,18 @@ service cloud.firestore {
 
     // Exams: published exams are readable by anyone; all operations require admin except reading published exams
     match /exams/{examId} {
-      allow read: if resource.data.isPublished == true || isAdmin();
+      allow read: if resource.data.isPublished == true || resource.data.published == true || isAdmin();
       allow create: if isAdmin() && isValidExam(request.resource.data);
       allow update: if isAdmin() &&
         isValidExam(request.resource.data) &&
         (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
         (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy);
       allow delete: if isAdmin();
+
+      match /questionChunks/{chunkId} {
+        allow read: if get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true || isAdmin();
+        allow create, update, delete: if isAdmin();
+      }
     }
 
     // Imported PDF raster assets are stored separately to stay below exam document size limits.
@@ -170,6 +185,16 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['imageUrl'])
         && request.resource.data.imageUrl is string
         && request.resource.data.imageUrl.size() <= 900 * 1024;
+      allow delete: if isAdmin();
+    }
+
+    match /examQuestions/{examId}/chunks/{chunkId} {
+      allow read: if get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true || isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['questions'])
+        && request.resource.data.questions is list
+        && request.resource.data.questions.size() > 0
+        && request.resource.data.questions.size() <= 10;
       allow delete: if isAdmin();
     }
 

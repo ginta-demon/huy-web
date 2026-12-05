@@ -8,6 +8,117 @@
  * Hỗ trợ thêm: Phần (Section), Điểm, Hình (URL), Lời giải, và công thức LaTeX ($...$).
  */
 
+import { normalizeMathText } from './ui-helpers.js';
+
+export async function parseExamFile(file, options = {}) {
+  if (!file) throw new Error('Chưa chọn file đề thi.');
+  const extension = (file.name.split('.').pop() || '').toLowerCase();
+  const onProgress = options.onProgress || (() => {});
+  const supported = ['pdf', 'docx', 'txt', 'csv', 'json', 'md'];
+  if (!supported.includes(extension)) {
+    throw new Error(`Định dạng .${extension || 'không xác định'} chưa được hỗ trợ.`);
+  }
+
+  if (extension === 'pdf' || extension === 'docx') {
+    const { extractDocumentData } = await import('./document-import.js');
+    const data = await extractDocumentData(file, (progress) => {
+      if (typeof progress === 'object') {
+        onProgress(`Đang xử lý trang ${progress.pageNumber}/${progress.totalPages}`);
+      } else {
+        onProgress(progress);
+      }
+    });
+    const variants = splitDocumentIntoExams(data.text);
+    const answerKeys = parseDocumentAnswerKeys(data.text);
+    const exams = variants.length
+      ? variants.map((variant) => ({
+          code: variant.code,
+          title: `Đề thi thử - Mã đề ${variant.code}`,
+          text: variant.text,
+          questions: applyAnswerKey(
+            parseQuizContent(variant.text, `${variant.code}.txt`),
+            answerKeys[variant.code]
+          )
+        })).filter((exam) => exam.questions.length)
+      : [{
+          title: file.name.replace(/\.[^.]+$/, ''),
+          text: data.text,
+          questions: parseQuizContent(data.text, file.name)
+        }];
+    if (data.answerKey && exams.length === 1) {
+      exams.forEach((exam) => {
+        exam.questions.forEach((question, index) => {
+          const answer = data.answerKey[index + 1];
+          if (question.type === 'mcq' && /^[A-D]$/i.test(answer)) {
+            question.correctIndex = ['A', 'B', 'C', 'D'].indexOf(answer.toUpperCase());
+          }
+        });
+      });
+    }
+    return {
+      questions: exams[0].questions,
+      exams,
+      rawText: data.text,
+      pages: data.pages || [],
+      warnings: extension === 'pdf'
+        ? ['PDF dùng bộ đọc cục bộ; hãy kiểm tra lại hình minh họa trước khi lưu.']
+        : []
+    };
+  }
+  const rawText = await file.text();
+  onProgress(`Đang phân tích ${extension.toUpperCase()} và chuẩn hóa công thức...`);
+  const questions = parseQuizContent(rawText, file.name);
+  return {
+    questions,
+    exams: [{ title: file.name.replace(/\.[^.]+$/, ''), text: rawText, questions }],
+    rawText,
+    pages: [],
+    warnings: []
+  };
+}
+
+export const parseQuizFile = parseExamFile;
+
+export function cropCanvasRegion(sourceCanvas, boxNorm, paddingPx = 8) {
+  if (!sourceCanvas || !Array.isArray(boxNorm) || boxNorm.length !== 4) return null;
+  const [top, left, bottom, right] = boxNorm.map((value) => Number(value) || 0);
+  const x = Math.max(0, Math.floor((Math.min(left, right) / 1000) * sourceCanvas.width) - paddingPx);
+  const y = Math.max(0, Math.floor((Math.min(top, bottom) / 1000) * sourceCanvas.height) - paddingPx);
+  const xEnd = Math.min(sourceCanvas.width, Math.ceil((Math.max(left, right) / 1000) * sourceCanvas.width) + paddingPx);
+  const yEnd = Math.min(sourceCanvas.height, Math.ceil((Math.max(top, bottom) / 1000) * sourceCanvas.height) + paddingPx);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, xEnd - x);
+  canvas.height = Math.max(1, yEnd - y);
+  canvas.getContext('2d', { alpha: false }).drawImage(
+    sourceCanvas,
+    x,
+    y,
+    canvas.width,
+    canvas.height,
+    0,
+    0,
+    canvas.width,
+    canvas.height
+  );
+  return canvas.toDataURL('image/webp', 0.88);
+}
+
+export async function parseGoogleDocsUrl(url, onProgress = () => {}) {
+  const trimmed = String(url || '').trim();
+  const idMatch = trimmed.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (!idMatch) throw new Error('URL Google Docs không hợp lệ.');
+  onProgress('Đang tải bản DOCX từ Google Docs...');
+  const response = await fetch(`https://docs.google.com/document/d/${idMatch[1]}/export?format=docx`);
+  if (!response.ok) throw new Error(`Không thể tải Google Docs (HTTP ${response.status}).`);
+  const blob = await response.blob();
+  return parseExamFile(
+    new File([blob], 'google-doc.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    }),
+    { onProgress }
+  );
+}
+
 export function parseQuizContent(rawText, filename = '') {
   const text = (rawText || '').trim();
   if (!text) throw new Error('Nội dung đề bài đang trống.');
@@ -217,7 +328,7 @@ export function serializeQuestionsAsText(questions = []) {
 }
 
 function parseJsonQuiz(text) {
-  const parsed = JSON.parse(text);
+  const parsed = safeParseExamJson(text);
   const list = Array.isArray(parsed) ? parsed : parsed.questions;
   if (!Array.isArray(list) || !list.length) {
     throw new Error('File JSON phải chứa mảng câu hỏi hoặc thuộc tính "questions".');
@@ -225,53 +336,136 @@ function parseJsonQuiz(text) {
   return list.map((q, idx) => normalizeQuestion(q, idx));
 }
 
-function parseCsvQuiz(text) {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) throw new Error('File CSV cần có dòng tiêu đề và ít nhất 1 câu hỏi.');
-  const questions = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = splitCsvRow(lines[i]);
-    if (cols.length < 3) continue;
-    const [prompt, optA, optB, optC, optD, answerLetter, points, explanation, imageUrl] = cols;
-    const options = [optA, optB, optC, optD].filter((o) => o && o.trim() !== '');
-    const letter = (answerLetter || 'A').trim().toUpperCase();
-    const correctIndex = Math.max(0, ['A', 'B', 'C', 'D'].indexOf(letter));
-    questions.push(
-      normalizeQuestion(
-        {
-          type: options.length >= 2 ? 'mcq' : 'essay',
-          prompt,
-          options,
-          correctIndex,
-          points: Number(points) || 1,
-          explanation: explanation || '',
-          imageUrl: imageUrl || ''
-        },
-        questions.length
-      )
-    );
+export function safeParseExamJson(text) {
+  const protectedText = String(text || '').replace(/^\uFEFF/, '');
+  let result = '';
+  const latexCommands = /^(?:frac|sqrt|text|alpha|beta|gamma|delta|theta|omega|pi|tau|rho|sigma|phi|varphi|vec|hat|bar|overline|overrightarrow|widehat|mathbb|mathrm|left|right|begin|end|sum|prod|int|lim|log|ln|sin|cos|tan|le|ge|ne|neq|infty|times|cdot|pm|mp|to|newline|nabla|langle|rangle|boldsymbol|underbrace|overbrace|bigcap|bigcup)/;
+  for (let index = 0; index < protectedText.length; index++) {
+    const char = protectedText[index];
+    if (char !== '\\' || protectedText[index - 1] === '\\') {
+      result += char;
+      continue;
+    }
+    const next = protectedText[index + 1];
+    if (next === '"' || next === '\\' || next === '/') {
+      result += char;
+      continue;
+    }
+    if (/^u[0-9A-Fa-f]{4}/.test(protectedText.slice(index + 1, index + 6))) {
+      result += char;
+      continue;
+    }
+    const rest = protectedText.slice(index + 1);
+    if (latexCommands.test(rest)) {
+      result += '\\\\';
+      continue;
+    }
+    if (/^[A-Za-z]/.test(next || '')) {
+      result += char;
+    } else {
+      result += char;
+    }
   }
+  return JSON.parse(result);
+}
+
+function parseCsvQuiz(text) {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) throw new Error('File CSV cần có dòng tiêu đề và ít nhất 1 câu hỏi.');
+  const headers = rows[0].map(normalizeHeader);
+  const findColumn = (...names) => headers.findIndex((header) =>
+    names.some((name) => header === name || header.includes(name))
+  );
+  const hasNamedColumns = headers.some((header) =>
+    ['question', 'cauhoi', 'text', 'prompt', 'optiona', 'dapana'].includes(header)
+  );
+  const indexes = hasNamedColumns ? {
+    prompt: findColumn('questiontext', 'question', 'cauhoi', 'debai', 'prompt', 'text'),
+    a: findColumn('optiona', 'option_a', 'dapana', 'dapana'),
+    b: findColumn('optionb', 'option_b', 'dapanb'),
+    c: findColumn('optionc', 'option_c', 'dapanc'),
+    d: findColumn('optiond', 'option_d', 'dapand'),
+    answer: findColumn('correctanswer', 'correct', 'answer', 'dapandung', 'dapso'),
+    points: findColumn('points', 'diem'),
+    explanation: findColumn('explanation', 'solution', 'loigiai', 'giaithich'),
+    image: findColumn('imageurl', 'image', 'hinh', 'img'),
+    type: findColumn('type', 'loai')
+  } : {
+    prompt: 0, a: 1, b: 2, c: 3, d: 4, answer: 5, points: 6,
+    explanation: 7, image: 8, type: -1
+  };
+
+  const questions = rows.slice(1).map((row, index) => {
+    const cell = (column) => column >= 0 ? String(row[column] || '').trim() : '';
+    const options = [cell(indexes.a), cell(indexes.b), cell(indexes.c), cell(indexes.d)]
+      .filter(Boolean);
+    const answer = cell(indexes.answer).toUpperCase();
+    const explicitType = cell(indexes.type).toLowerCase();
+    return normalizeQuestion({
+      type: explicitType || (options.length >= 2 ? 'mcq' : 'essay'),
+      prompt: cell(indexes.prompt),
+      options,
+      correctIndex: /^[A-D]$/.test(answer) ? ['A', 'B', 'C', 'D'].indexOf(answer) : 0,
+      correctAnswer: /^[A-D]$/.test(answer) ? '' : answer,
+      points: Number(cell(indexes.points)) || 1,
+      explanation: cell(indexes.explanation),
+      imageUrl: cell(indexes.image)
+    }, index);
+  }).filter((question) => question.prompt);
   if (!questions.length) throw new Error('Không đọc được câu hỏi nào từ CSV.');
   return questions;
 }
 
-function splitCsvRow(row) {
-  const result = [];
-  let cur = '';
+function normalizeHeader(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function parseCsvRows(text) {
+  const clean = String(text || '').replace(/^\uFEFF/, '');
+  const firstLine = clean.split(/\r?\n/, 1)[0] || '';
+  const delimiter = (firstLine.match(/;/g)?.length || 0) > (firstLine.match(/,/g)?.length || 0)
+    ? ';'
+    : ',';
+  const rows = [];
+  let row = [];
+  let cell = '';
   let inQuotes = false;
-  for (let i = 0; i < row.length; i++) {
-    const ch = row[i];
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-    } else if (ch === ',' && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
+
+  for (let index = 0; index < clean.length; index++) {
+    const char = clean[index];
+    const next = clean[index + 1];
+    if (inQuotes) {
+      if (char === '"' && next === '"') {
+        cell += '"';
+        index++;
+      } else if (char === '"') {
+        inQuotes = false;
+      } else {
+        cell += char;
+      }
+    } else if (char === '"') {
+      inQuotes = true;
+    } else if (char === delimiter) {
+      row.push(cell.trim());
+      cell = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && next === '\n') index++;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      cell = '';
     } else {
-      cur += ch;
+      cell += char;
     }
   }
-  result.push(cur.trim());
-  return result;
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  if (inQuotes) throw new Error('CSV có dấu ngoặc kép chưa được đóng.');
+  return rows;
 }
 
 function parsePlainTextQuiz(text) {
@@ -622,9 +816,12 @@ export function extractPromptImage(text) {
 
 function normalizeQuestion(q, idx) {
   const validTypes = ['mcq', 'true_false', 'short_answer', 'essay'];
-  const type = validTypes.includes(q.type) ? q.type : 'mcq';
+  const aliases = { multiple_choice: 'mcq', multiplechoice: 'mcq', shortanswer: 'short_answer' };
+  const requestedType = aliases[String(q.type || '').toLowerCase()] || q.type;
+  const type = validTypes.includes(requestedType) ? requestedType : 'mcq';
+  const normalizedPrompt = q.prompt ?? q.questionText ?? q.question ?? q.text ?? '';
   const rawOptions = Array.isArray(q.options)
-    ? q.options.map((o) => String(o).trim()).filter(Boolean)
+    ? q.options.map((o) => normalizeMathText(String(o).trim())).filter(Boolean)
     : [];
   const options = [...new Set(rawOptions)].map((option) =>
     option
@@ -641,8 +838,8 @@ function normalizeQuestion(q, idx) {
       .replace(/◦/g, '^{\\circ}')
       .replace(/\^\{\^\{\\circ\}\}/g, '^{\\circ}')
   );
-  const promptText = stripAnswerMetadata(q.prompt);
-  const rawPrompt = String(q.prompt || '');
+  const promptText = normalizeMathText(stripAnswerMetadata(normalizedPrompt));
+  const rawPrompt = String(normalizedPrompt || '');
   const markdownImage = rawPrompt.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
   const htmlImage = rawPrompt.match(/<img[^>]+src=["'](https?:\/\/[^"']+|data:image\/[^"']+)["']/i);
   const fieldImage = rawPrompt.match(/(?:^|\n)\s*(?:Hình|Hinh|Ảnh|Anh|Image)\s*[:：]\s*(https?:\/\/\S+|data:image\/\S+)/i);
@@ -652,10 +849,15 @@ function normalizeQuestion(q, idx) {
     .trim();
   const items = Array.isArray(q.items)
     ? q.items.map((it) => ({
-        text: stripAnswerMetadata(it.text),
+        text: normalizeMathText(stripAnswerMetadata(it.text)),
         correct: Boolean(it.correct)
       }))
     : [];
+  const rawAnswer = String(q.correctAnswer ?? q.answer ?? '').trim();
+  const answerText = rawAnswer.toUpperCase();
+  const normalizedCorrectIndex = Number.isFinite(Number(q.correctIndex))
+    ? Number(q.correctIndex)
+    : (/^[A-D]$/.test(answerText) ? ['A', 'B', 'C', 'D'].indexOf(answerText) : 0);
 
   return {
     id: q.id || `q${idx + 1}`,
@@ -664,14 +866,15 @@ function normalizeQuestion(q, idx) {
     prompt: cleanedPrompt,
     imageUrl: sanitizeImageUrl(markdownImage?.[2] || htmlImage?.[1] || fieldImage?.[1] || q.imageUrl),
     pageNumber: Number(q.pageNumber) || 0,
+    sourcePage: Number(q.sourcePage || q.pageNumber) || 0,
     options: type === 'mcq' ? options : [],
     correctIndex:
       type === 'mcq'
-        ? Math.min(Math.max(0, Number(q.correctIndex) || 0), Math.max(0, options.length - 1))
+        ? Math.min(Math.max(0, normalizedCorrectIndex || 0), Math.max(0, options.length - 1))
         : -1,
     items: type === 'true_false' ? items : [],
-    correctAnswer: type === 'short_answer' ? String(q.correctAnswer || '').trim() : '',
+    correctAnswer: type === 'short_answer' ? rawAnswer : '',
     points: Math.max(0.25, Number(q.points) || 1),
-    explanation: String(q.explanation || '').trim()
+    explanation: normalizeMathText(String(q.explanation || '').trim())
   };
 }

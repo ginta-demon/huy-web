@@ -84,6 +84,44 @@ body {
   to { transform: rotate(360deg); }
 }
 
+.pdf-crop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 1.5rem;
+  overflow: auto;
+  background: rgb(15 23 42 / 0.78);
+}
+
+.pdf-crop-panel {
+  width: min(1100px, 96vw);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.pdf-crop-stage {
+  position: relative;
+  max-height: 82vh;
+  overflow: auto;
+  border: 2px solid var(--primary);
+  background: #fff;
+}
+
+.pdf-crop-stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+
 /* Header & Navigation */
 .site-header {
   background: var(--surface);
@@ -869,6 +907,30 @@ dialog::backdrop {
   max-height: 320px;
   height: auto;
   border-radius: 6px;
+}
+
+.question-rich-content {
+  overflow-wrap: anywhere;
+}
+
+.question-rich-content .math-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.95rem;
+}
+
+.question-rich-content .math-table th,
+.question-rich-content .math-table td {
+  border: 1px solid var(--border);
+  padding: 0.4rem 0.6rem;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.question-rich-content .math-table th {
+  background: var(--surface-muted);
+  font-weight: 700;
 }
 
 /* True/False Matrix */

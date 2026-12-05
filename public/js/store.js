@@ -9,6 +9,31 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 
 let fb = null; // { app, auth, db, modAuth, modFs }
 
+function readLocalJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function readLocalArray(key) {
+  const value = readLocalJson(key, []);
+  return Array.isArray(value) ? value : [];
+}
+
+function readSessionJson(key, fallback) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
 // --- Cost & Usage Tracker (Spark Free Tier: 50,000 reads/day, 20,000 writes/day) ---
 function getTodayKey() {
   return new Date().toISOString().slice(0, 10);
@@ -16,15 +41,11 @@ function getTodayKey() {
 
 export function getUsageStats() {
   const today = getTodayKey();
-  try {
-    const raw = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
-    if (raw.date !== today) {
-      return { date: today, reads: 0, writes: 0, cacheHits: 0 };
-    }
-    return raw;
-  } catch {
+  const raw = readLocalJson(USAGE_KEY, {});
+  if (!raw || typeof raw !== 'object' || raw.date !== today) {
     return { date: today, reads: 0, writes: 0, cacheHits: 0 };
   }
+  return raw;
 }
 
 function recordUsage({ reads = 0, writes = 0, cacheHits = 0 }) {
@@ -180,7 +201,7 @@ export function isCloudMode() {
 export async function getCurrentAdmin() {
   await initBackend();
   if (!fb) {
-    return JSON.parse(localStorage.getItem(LOCAL_ADMIN_KEY) || 'null');
+    return readLocalJson(LOCAL_ADMIN_KEY, null);
   }
   return new Promise((resolve) => {
     const unsub = fb.modAuth.onAuthStateChanged(fb.auth, (user) => {
@@ -215,14 +236,10 @@ export async function signOutAdmin() {
 
 // --- Exams ---
 function getCachedExam(examId) {
-  try {
-    const raw = JSON.parse(sessionStorage.getItem(EXAM_CACHE_PREFIX + examId) || 'null');
-    if (raw && Date.now() - raw.cachedAt < CACHE_TTL_MS) {
-      recordUsage({ cacheHits: 1 });
-      return raw.data;
-    }
-  } catch {
-    // ignore cache parse errors
+  const raw = readSessionJson(EXAM_CACHE_PREFIX + examId, null);
+  if (raw && Date.now() - raw.cachedAt < CACHE_TTL_MS) {
+    recordUsage({ cacheHits: 1 });
+    return raw.data;
   }
   return null;
 }
@@ -244,29 +261,58 @@ export function clearExamCache(examId) {
 }
 
 export async function listPublishedExams() {
-  await initBackend();
-  if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
-    return all.filter((e) => e.isPublished);
-  }
-  const { collection, query, where, getDocs } = fb.modFs;
-  const q = query(collection(fb.db, 'exams'), where('isPublished', '==', true));
-  const snap = await getDocs(q);
-  recordUsage({ reads: Math.max(1, snap.size) });
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const all = await listAllExams();
+  return all.filter((exam) =>
+    exam.isPublished === true ||
+    exam.published === true ||
+    (exam.isPublished === undefined && exam.published === undefined)
+  );
 }
 
 export async function listAllExams() {
   await initBackend();
   if (!fb) {
-    return JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    return readLocalArray(LOCAL_EXAMS_KEY);
   }
   const { collection, getDocs } = fb.modFs;
   const snap = await getDocs(collection(fb.db, 'exams'));
   recordUsage({ reads: Math.max(1, snap.size) });
-  return snap.docs
+  const exams = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return Promise.all(exams.map(loadExamQuestionChunks));
+}
+
+async function loadExamQuestionChunks(exam) {
+  if (!fb) return normalizeExamFields(exam);
+  if (exam.questions?.length) return normalizeExamFields(exam);
+  if (!exam.questionChunkCount && !exam.isChunked && !exam.chunkCount) return normalizeExamFields(exam);
+  const { collection, doc, getDocs } = fb.modFs;
+  const legacySnapshot = await getDocs(collection(doc(fb.db, 'exams', exam.id), 'questionChunks'));
+  const alternateSnapshot = await getDocs(collection(doc(fb.db, 'examQuestions', exam.id), 'chunks'));
+  const snapshot = legacySnapshot.size ? legacySnapshot : alternateSnapshot;
+  recordUsage({ reads: Math.max(1, legacySnapshot.size + alternateSnapshot.size) });
+  const chunks = snapshot.docs
+    .map((chunk) => ({
+      index: Number(chunk.data().chunkIndex ?? chunk.id),
+      questions: chunk.data().questions || []
+    }))
+    .sort((a, b) => a.index - b.index);
+  return normalizeExamFields({ ...exam, questions: chunks.flatMap((chunk) => chunk.questions) });
+}
+
+function normalizeExamFields(exam) {
+  if (!exam) return exam;
+  return {
+    ...exam,
+    isPublished: exam.isPublished ?? exam.published,
+    timeLimitMinutes: exam.timeLimitMinutes ?? exam.durationMinutes,
+    shuffleOptions: exam.shuffleOptions ?? exam.shuffleAnswers ?? false,
+    shuffleQuestions: exam.shuffleQuestions === true,
+    showSolutionAfterSubmit: exam.showSolutionAfterSubmit
+      ?? exam.showSolutionAfterSubmit
+      ?? true
+  };
 }
 
 export async function getExamById(examId, { bypassCache = false } = {}) {
@@ -276,7 +322,7 @@ export async function getExamById(examId, { bypassCache = false } = {}) {
     if (cached) return cached;
   }
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_EXAMS_KEY);
     const found = all.find((e) => e.id === examId) || null;
     if (found) setCachedExam(found);
     return found;
@@ -285,7 +331,7 @@ export async function getExamById(examId, { bypassCache = false } = {}) {
   const snap = await getDoc(doc(fb.db, 'exams', examId));
   recordUsage({ reads: 1 });
   if (!snap.exists()) return null;
-  let exam = { id: snap.id, ...snap.data() };
+  let exam = await loadExamQuestionChunks({ id: snap.id, ...snap.data() });
   const assetsSnap = await getDocs(collection(doc(fb.db, 'examAssets', examId), 'assets'));
   recordUsage({ reads: Math.max(1, assetsSnap.size) });
   if (!assetsSnap.empty) {
@@ -368,10 +414,15 @@ export async function saveExam(examData) {
     title: storageExam.title.trim(),
     description: (storageExam.description || '').trim(),
     timeLimitMinutes: Number(storageExam.timeLimitMinutes) || 0,
+    durationMinutes: Number(storageExam.timeLimitMinutes ?? storageExam.durationMinutes) || 0,
     isPublished: Boolean(storageExam.isPublished),
+    published: storageExam.isPublished !== false,
     shuffleQuestions: storageExam.shuffleQuestions === true,
     shuffleOptions: Boolean(storageExam.shuffleOptions),
+    showSolutionAfterSubmit: storageExam.showSolutionAfterSubmit !== false,
     questions: storageExam.questions || [],
+    questionCount: (storageExam.questions || []).length,
+    questionChunkCount: 0,
     pageAssets: Array.isArray(storageExam.pageAssets) ? storageExam.pageAssets : [],
     createdAt: storageExam.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -379,13 +430,73 @@ export async function saveExam(examData) {
 
   if (fb) {
     const payloadSize = new Blob([JSON.stringify(payload)]).size;
+    const { collection, doc, getDocs, setDoc, deleteDoc } = fb.modFs;
+    const assetCollection = collection(doc(fb.db, 'examAssets', id), 'assets');
+    const existingAssets = await getDocs(assetCollection);
+    const referencedAssetIds = new Set([
+      ...payload.pageAssets.map((page) => page.assetId).filter(Boolean),
+      ...payload.questions.flatMap((question) => [
+        question.assetId,
+        question.imageAssetId,
+        question.assetId ? question.assetId : ''
+      ]).filter(Boolean)
+    ]);
+    await Promise.all(existingAssets.docs
+      .filter((snapshot) => !referencedAssetIds.has(snapshot.id))
+      .map((snapshot) => deleteDoc(snapshot.ref)));
+    if (existingAssets.size) {
+      recordUsage({ writes: existingAssets.docs.filter((snapshot) => !referencedAssetIds.has(snapshot.id)).length });
+    }
+    const chunkCollection = collection(doc(fb.db, 'examQuestions', id), 'chunks');
+    const previousChunks = await getDocs(chunkCollection);
+    const legacyChunkCollection = collection(doc(fb.db, 'exams', id), 'questionChunks');
+    const previousLegacyChunks = await getDocs(legacyChunkCollection);
+    recordUsage({ reads: Math.max(1, previousChunks.size) });
     if (payloadSize > 900 * 1024) {
-      throw new Error('Dữ liệu đề vẫn vượt giới hạn lưu trữ (khuyến nghị tối đa 900 KB). Hãy giảm số trang hình hoặc tách đề thành các file nhỏ hơn.');
+      const chunks = [];
+      for (let start = 0; start < payload.questions.length; start += 10) {
+        chunks.push(payload.questions.slice(start, start + 10));
+      }
+      payload.questionCount = payload.questions.length;
+      payload.questionChunkCount = chunks.length;
+      payload.questions = [];
+      for (const [index, questions] of chunks.entries()) {
+        if (new Blob([JSON.stringify({ questions })]).size > 900 * 1024) {
+          throw new Error(`Nhóm câu hỏi ${index + 1} vẫn vượt giới hạn lưu trữ. Hãy tách đề thành các file nhỏ hơn.`);
+        }
+      }
+
+      const writes = [];
+      previousChunks.docs.forEach((snapshot) => {
+        if (Number(snapshot.id) >= chunks.length) writes.push(deleteDoc(snapshot.ref));
+      });
+      previousLegacyChunks.docs.forEach((snapshot) => {
+        if (Number(snapshot.data().chunkIndex ?? snapshot.id) >= chunks.length) {
+          writes.push(deleteDoc(snapshot.ref));
+        }
+      });
+      chunks.forEach((questions, index) => {
+        writes.push(setDoc(doc(chunkCollection, String(index)), { questions }));
+        writes.push(setDoc(doc(legacyChunkCollection, String(index).padStart(4, '0')), {
+          chunkIndex: index,
+          questions
+        }));
+      });
+      payload.isChunked = true;
+      payload.chunkCount = chunks.length;
+      await Promise.all(writes);
+      recordUsage({ writes: chunks.length });
+    } else if (previousChunks.size || previousLegacyChunks.size) {
+      await Promise.all(previousChunks.docs.map((snapshot) => deleteDoc(snapshot.ref)));
+      await Promise.all(previousLegacyChunks.docs.map((snapshot) => deleteDoc(snapshot.ref)));
+      payload.isChunked = false;
+      payload.chunkCount = 0;
+      recordUsage({ writes: previousChunks.size + previousLegacyChunks.size });
     }
   }
 
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_EXAMS_KEY);
     const idx = all.findIndex((e) => e.id === id);
     const saved = { id, ...payload };
     if (idx >= 0) all[idx] = saved;
@@ -405,13 +516,20 @@ export async function saveExam(examData) {
 export async function deleteExam(examId) {
   await initBackend();
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_EXAMS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_EXAMS_KEY);
     localStorage.setItem(LOCAL_EXAMS_KEY, JSON.stringify(all.filter((e) => e.id !== examId)));
     clearExamCache(examId);
     return;
   }
   const { doc, deleteDoc } = fb.modFs;
   await deleteDoc(doc(fb.db, 'exams', examId));
+  const { collection, getDocs } = fb.modFs;
+  const chunkSnap = await getDocs(collection(doc(fb.db, 'examQuestions', examId), 'chunks'));
+  await Promise.all(chunkSnap.docs.map((snapshot) => deleteDoc(snapshot.ref)));
+  const legacyChunkSnap = await getDocs(collection(doc(fb.db, 'exams', examId), 'questionChunks'));
+  await Promise.all(legacyChunkSnap.docs.map((snapshot) => deleteDoc(snapshot.ref)));
+  const assetSnap = await getDocs(collection(doc(fb.db, 'examAssets', examId), 'assets'));
+  await Promise.all(assetSnap.docs.map((snapshot) => deleteDoc(snapshot.ref)));
   recordUsage({ writes: 1 });
   clearExamCache(examId);
 }
@@ -439,7 +557,7 @@ export async function createSubmission(submission) {
   };
 
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_SUBS_KEY);
     all.unshift({ id, ...payload });
     localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(all));
     return { id, ...payload };
@@ -454,7 +572,7 @@ export async function createSubmission(submission) {
 export async function listSubmissions(examId = '') {
   await initBackend();
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_SUBS_KEY);
     return examId ? all.filter((s) => s.examId === examId) : all;
   }
   const { collection, query, where, orderBy, getDocs } = fb.modFs;
@@ -478,7 +596,7 @@ export async function updateSubmissionGrade(subId, { manualScore, totalScore, ad
   };
 
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_SUBS_KEY);
     const idx = all.findIndex((s) => s.id === subId);
     if (idx >= 0) {
       all[idx] = { ...all[idx], ...patch };
@@ -497,7 +615,7 @@ export async function updateSubmissionGrade(subId, { manualScore, totalScore, ad
 export async function deleteSubmission(subId) {
   await initBackend();
   if (!fb) {
-    const all = JSON.parse(localStorage.getItem(LOCAL_SUBS_KEY) || '[]');
+    const all = readLocalArray(LOCAL_SUBS_KEY);
     localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(all.filter((s) => s.id !== subId)));
     return;
   }

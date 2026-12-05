@@ -1,5 +1,231 @@
 const PDFJS_CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
-const MAMMOTH_CDN = 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.js';
+
+import { compressImageToWebp, escapeHtml } from './ui-helpers.js';
+
+const OMML_SYMBOL_MAP = {
+  'α': '\\alpha ', 'β': '\\beta ', 'γ': '\\gamma ', 'δ': '\\delta ',
+  'θ': '\\theta ', 'π': '\\pi ', 'ω': '\\omega ', 'Δ': '\\Delta ',
+  'Ω': '\\Omega ', '∞': '\\infty ', '≤': '\\le ', '≥': '\\ge ',
+  '≠': '\\neq ', '±': '\\pm ', '∓': '\\mp ', '×': '\\times ',
+  '⋅': '\\cdot ', '÷': '\\div ', '∫': '\\int ', '∑': '\\sum ',
+  '∏': '\\prod ', '∈': '\\in ', '∉': '\\notin ', '⊂': '\\subset ',
+  '∪': '\\cup ', '∩': '\\cap ', '∀': '\\forall ', '∃': '\\exists ',
+  'ℝ': '\\mathbb{R}', 'ℕ': '\\mathbb{N}', 'ℤ': '\\mathbb{Z}',
+  '→': '\\to ', '⇒': '\\Rightarrow ', '⇔': '\\Leftrightarrow ',
+  '⊥': '\\perp ', '−': '-'
+};
+
+function xmlTag(node) {
+  return node?.localName || node?.nodeName?.split(':').pop() || '';
+}
+
+function xmlChild(parent, tag) {
+  return [...(parent?.children || [])].find((node) => xmlTag(node) === tag) || null;
+}
+
+function xmlChildren(parent, tag) {
+  return [...(parent?.children || [])].filter((node) => xmlTag(node) === tag);
+}
+
+function xmlAttr(node, name) {
+  if (!node?.attributes) return '';
+  return [...node.attributes].find((attribute) =>
+    (attribute.localName || attribute.name.split(':').pop()) === name
+  )?.value || '';
+}
+
+function ommlNodeToLatex(node) {
+  if (!node) return '';
+  const tag = xmlTag(node);
+  const joinChildren = () => [...node.childNodes].map(ommlNodeToLatex).join('');
+  const childText = (name) => ommlNodeToLatex(xmlChild(node, name)).trim();
+
+  switch (tag) {
+    case 'r':
+      return [...node.children]
+        .filter((child) => xmlTag(child) === 't')
+        .map((child) => Object.entries(OMML_SYMBOL_MAP).reduce(
+          (text, [symbol, command]) => text.replaceAll(symbol, command),
+          child.textContent || ''
+        ))
+        .join('');
+    case 'f':
+      return `\\frac{${childText('num')}}{${childText('den')}}`;
+    case 'rad': {
+      const hidden = xmlAttr(xmlChild(xmlChild(node, 'radPr'), 'degHide'), 'val') !== '0';
+      const degree = childText('deg');
+      return !hidden && degree ? `\\sqrt[${degree}]{${childText('e')}}` : `\\sqrt{${childText('e')}}`;
+    }
+    case 'sSup':
+      return `{${childText('e')}}^{${childText('sup')}}`;
+    case 'sSub':
+      return `{${childText('e')}}_{${childText('sub')}}`;
+    case 'sSubSup':
+      return `{${childText('e')}}_{${childText('sub')}}^{${childText('sup')}}`;
+    case 'nary': {
+      const symbol = xmlAttr(xmlChild(xmlChild(node, 'naryPr'), 'chr'), 'val') || '∫';
+      let result = OMML_SYMBOL_MAP[symbol]?.trim() || '\\int';
+      const lower = childText('sub');
+      const upper = childText('sup');
+      if (lower) result += `_{${lower}}`;
+      if (upper) result += `^{${upper}}`;
+      return `${result} ${childText('e')}`;
+    }
+    case 'd': {
+      const properties = xmlChild(node, 'dPr');
+      const start = xmlAttr(xmlChild(properties, 'begChr'), 'val') || '(';
+      const end = xmlAttr(xmlChild(properties, 'endChr'), 'val') || ')';
+      return `\\left${start} ${xmlChildren(node, 'e').map(ommlNodeToLatex).join(', ')} \\right${end}`;
+    }
+    case 'eqArr':
+      return `\\begin{aligned}${xmlChildren(node, 'e').map(ommlNodeToLatex).join(' \\\\ ')}\\end{aligned}`;
+    case 'm':
+      return `\\begin{matrix}${xmlChildren(node, 'mr').map((row) =>
+        xmlChildren(row, 'e').map(ommlNodeToLatex).join(' & ')
+      ).join(' \\\\ ')}\\end{matrix}`;
+    case 'func': {
+      let name = childText('fName');
+      if (['sin', 'cos', 'tan', 'cot', 'ln', 'log', 'lim', 'max', 'min'].includes(name)) {
+        name = `\\${name}`;
+      }
+      return `${name} ${childText('e')}`;
+    }
+    case 'limLow':
+      return `${childText('e')}_{${childText('lim')}}`;
+    case 'acc': {
+      const mark = xmlAttr(xmlChild(xmlChild(node, 'accPr'), 'chr'), 'val');
+      const base = childText('e');
+      if (mark === '^' || mark === '̂') return base.length > 1 ? `\\widehat{${base}}` : `\\hat{${base}}`;
+      if (mark === '-' || mark === '̅') return `\\overline{${base}}`;
+      return base.length > 1 ? `\\overrightarrow{${base}}` : `\\vec{${base}}`;
+    }
+    case 'bar':
+      return `\\overline{${childText('e')}}`;
+    case 'groupChr':
+      return `{${childText('e')}}`;
+    default:
+      return joinChildren();
+  }
+}
+
+function parseDocxParagraph(paragraph, onMedia) {
+  let output = '';
+  const walk = (node) => {
+    const tag = xmlTag(node);
+    if (tag === 'oMath' || tag === 'oMathPara') {
+      const latex = ommlNodeToLatex(node).replace(/\s+/g, ' ').trim();
+      if (latex) output += ` $${latex}$ `;
+      return;
+    }
+    if (tag === 'r') {
+      const vertical = xmlAttr(xmlChild(xmlChild(node, 'rPr'), 'vertAlign'), 'val');
+      let text = '';
+      [...node.children].forEach((child) => {
+        const childTag = xmlTag(child);
+        if (childTag === 't') text += child.textContent || '';
+        else if (childTag === 'tab') text += ' ';
+        else if (childTag === 'br') text += '\n';
+        else if (childTag === 'drawing' || childTag === 'pict' || childTag === 'object') walk(child);
+      });
+      if (text) {
+        if (vertical === 'superscript') output = `${output.trimEnd()}$^{${text.trim()}}$`;
+        else if (vertical === 'subscript') output = `${output.trimEnd()}$_{${text.trim()}}$`;
+        else output += text;
+      }
+      return;
+    }
+    if (tag === 'blip' || tag === 'imagedata') {
+      const relationshipId = xmlAttr(node, 'embed') || xmlAttr(node, 'id');
+      if (relationshipId) output += onMedia(relationshipId);
+      return;
+    }
+    [...node.childNodes].forEach(walk);
+  };
+  [...paragraph.childNodes].forEach(walk);
+  return output.replace(/[ \t]+/g, ' ').trim();
+}
+
+async function extractDocxData(file, onProgress = () => {}) {
+  if (!window.JSZip) throw new Error('Thư viện JSZip chưa được tải. Vui lòng làm mới trang rồi thử lại.');
+  onProgress('Đang giải nén cấu trúc XML và công thức Word...');
+  const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+  const parser = new DOMParser();
+  const relationshipsFile = zip.file('word/_rels/document.xml.rels');
+  const media = new Map();
+
+  if (relationshipsFile) {
+    const relationships = parser.parseFromString(await relationshipsFile.async('string'), 'application/xml');
+    const relationshipNodes = [...relationships.getElementsByTagName('Relationship')];
+    for (const relationship of relationshipNodes) {
+      const id = relationship.getAttribute('Id');
+      const target = relationship.getAttribute('Target') || '';
+      const type = relationship.getAttribute('Type') || '';
+      if (!id || !target || !type.includes('/image')) continue;
+      const path = target.startsWith('/') ? target.slice(1) : `word/${target.replace(/^\.\//, '')}`;
+      const entry = zip.file(path);
+      if (!entry) continue;
+      onProgress(`Đang tối ưu hình ảnh ${path.split('/').pop()}...`);
+      const webp = await compressImageToWebp(await entry.async('blob'), 1100, 0.9);
+      media.set(id, webp);
+    }
+  }
+
+  const documentEntry = zip.file('word/document.xml');
+  if (!documentEntry) throw new Error('File Word không hợp lệ: thiếu word/document.xml.');
+  const documentXml = parser.parseFromString(await documentEntry.async('string'), 'application/xml');
+  const body = documentXml.getElementsByTagNameNS('*', 'body')[0];
+  if (!body) throw new Error('File Word không có nội dung.');
+  const lines = [];
+  const answerKey = {};
+  const onMedia = (relationshipId) => {
+    const image = media.get(relationshipId);
+    return image ? `\nHình: ${image}\n` : '';
+  };
+
+  [...body.childNodes].forEach((node) => {
+    const tag = xmlTag(node);
+    if (tag === 'p') {
+      const text = parseDocxParagraph(node, onMedia);
+      if (text) lines.push(text);
+    } else if (tag === 'tbl') {
+      const rows = xmlChildren(node, 'tr').map((row) =>
+        xmlChildren(row, 'tc').map((cell) =>
+          xmlChildren(cell, 'p').map((paragraph) => parseDocxParagraph(paragraph, onMedia))
+            .filter(Boolean).join('<br>')
+        )
+      );
+      if (!rows.length) return;
+      const flatCells = rows.flat().map((cell) =>
+        cell.replace(/<br>/g, ' ').replace(/<[^>]*>/g, '').replace(/\$/g, '').trim()
+      );
+      const pairs = [];
+      flatCells.forEach((cell) => {
+        const direct = cell.match(/^(\d+)\s*[.:\-)]\s*([A-D])$/i);
+        if (direct) pairs.push([Number(direct[1]), direct[2].toUpperCase()]);
+      });
+      rows.forEach((row) => {
+        if (/^\d+$/.test(row[0]) && /^[A-D]$/i.test(row[1])) {
+          pairs.push([Number(row[0]), row[1].toUpperCase()]);
+        }
+      });
+      if (pairs.length >= 1) {
+        pairs.forEach(([number, answer]) => {
+          answerKey[number] = answer;
+        });
+        return;
+      }
+      const table = `<table class="math-table"><tbody>${rows.map((row, rowIndex) =>
+        `<tr>${row.map((cell) => `<${rowIndex === 0 ? 'th' : 'td'}>${escapeHtml(cell)}</${rowIndex === 0 ? 'th' : 'td'}>`).join('')}</tr>`
+      ).join('')}</tbody></table>`;
+      lines.push(table);
+    }
+  });
+
+  const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!text) throw new Error('File Word không chứa nội dung văn bản có thể đọc.');
+  onProgress('Đang ghép câu hỏi, bảng và hình minh họa từ Word...');
+  return { text, pages: [], answerKey };
+}
 
 function renderOptionExpression(values, baseline) {
   const consumed = new Set();
@@ -459,29 +685,6 @@ function findLargestGraphicComponent(canvas) {
   };
 }
 
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`);
-    if (existing) {
-      if (existing.dataset.loaded === 'true') resolve(window.mammoth);
-      else {
-        existing.addEventListener('load', () => resolve(window.mammoth), { once: true });
-        existing.addEventListener('error', () => reject(new Error('Không thể tải thư viện đọc tài liệu Word.')), { once: true });
-      }
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = src;
-    script.crossOrigin = 'anonymous';
-    script.addEventListener('load', () => {
-      script.dataset.loaded = 'true';
-      resolve(window.mammoth);
-    }, { once: true });
-    script.addEventListener('error', () => reject(new Error('Không thể tải thư viện đọc tài liệu Word.')), { once: true });
-    document.head.append(script);
-  });
-}
-
 async function extractPdfText(file) {
   const { text } = await extractPdfData(file);
   if (!text.trim()) {
@@ -554,7 +757,7 @@ export async function extractPdfData(file, onProgress = () => {}) {
       canvas.height = Math.ceil(renderViewport.height);
       const context = canvas.getContext('2d', { alpha: false });
       await page.render({ canvasContext: context, viewport: renderViewport }).promise;
-      imageUrl = '';
+      imageUrl = canvas.toDataURL('image/webp', 0.86);
 
       const markers = textItems
         .map((item) => {
@@ -654,58 +857,6 @@ export async function extractPdfData(file, onProgress = () => {}) {
   };
 }
 
-function htmlToPlainText(html) {
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  const blockElements = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TABLE', 'TR']);
-
-  function nodeToText(node) {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
-    if (node.nodeName === 'BR') return '\n';
-    if (node.nodeName === 'IMG') {
-      return node.getAttribute('src') ? `\nHình: ${node.getAttribute('src')}\n` : '';
-    }
-    if (node.nodeName === 'TABLE') {
-      const rows = [...node.querySelectorAll('tr')];
-      if (!rows.length) return '';
-      const parsedRows = rows.map((row) =>
-        [...row.querySelectorAll('th, td')].map((cell) => (cell.textContent || '').trim())
-      );
-      const columnCount = Math.max(...parsedRows.map((row) => row.length));
-      const markdownRows = parsedRows.map((row) => `| ${row.concat(Array(columnCount - row.length).fill('')).join(' | ')} |`);
-      const separator = `| ${Array.from({ length: columnCount }, () => '---').join(' | ')} |`;
-      return `\n${markdownRows[0]}\n${separator}\n${markdownRows.slice(1).join('\n')}\n`;
-    }
-    const childText = [...node.childNodes].map(nodeToText).join('');
-    if (blockElements.has(node.nodeName) && childText && !childText.endsWith('\n')) return `${childText}\n`;
-    return childText;
-  }
-
-  const text = [...template.content.childNodes].map(nodeToText).join('');
-  return text
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-async function extractDocxText(file) {
-  const mammoth = await loadScript(MAMMOTH_CDN);
-  const result = await mammoth.convertToHtml(
-    { arrayBuffer: await file.arrayBuffer() },
-    { convertImage: mammoth.images?.imgElement?.(async (image) => ({ src: `data:${image.contentType};base64,${await image.read('base64')}` })) }
-  );
-  const html = result.value || '';
-  if (result.messages?.length) {
-    const warnings = result.messages.filter((message) => message.type === 'warning');
-    if (warnings.length && !html.trim()) {
-      throw new Error(warnings.map((warning) => warning.message).join('\n'));
-    }
-  }
-  const text = htmlToPlainText(html);
-  if (!text.trim()) throw new Error('File Word không chứa nội dung văn bản có thể đọc.');
-  return text;
-}
-
 export async function extractDocumentData(file, onProgress) {
   if (!file) throw new Error('Chưa chọn file tài liệu.');
   const name = file.name.toLowerCase();
@@ -716,7 +867,7 @@ export async function extractDocumentData(file, onProgress) {
     }
     return data;
   }
-  if (name.endsWith('.docx')) return { text: await extractDocxText(file), pages: [] };
+  if (name.endsWith('.docx')) return extractDocxData(file, onProgress);
   if (name.endsWith('.doc')) {
     throw new Error('File .doc là định dạng Word cũ. Hãy lưu lại thành .docx rồi tải lên.');
   }

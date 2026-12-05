@@ -14,11 +14,8 @@ import {
 import {
   parseQuizContent,
   serializeQuestionsAsText,
-  splitDocumentIntoExams,
-  parseDocumentAnswerKeys,
-  applyAnswerKey
+  parseExamFile
 } from './parser.js';
-import { extractDocumentData } from './document-import.js';
 import { gradeQuestion } from './student-view.js';
 import {
   escapeHtml,
@@ -28,7 +25,8 @@ import {
   showToast,
   initFormValidation,
   enableDialogBackdropClose,
-  renderPromptHtml
+  renderPromptHtml,
+  compressImageToWebp
 } from './ui-helpers.js';
 
 const SAMPLE_QUIZ_TEXT = `PHẦN I. Trắc nghiệm nhiều phương án lựa chọn
@@ -336,6 +334,7 @@ function renderExamsTab(root, exams, onReload) {
   let lastFilename = '';
   let importedPageAssets = [];
   let parsedPageAssets = [];
+  let editorDirty = true;
 
   function attachImportedPages(questions) {
     if (!importedPageAssets.length) return { questions, pageAssets: [] };
@@ -366,7 +365,8 @@ function renderExamsTab(root, exams, onReload) {
       if (crop?.imageUrl) {
         return {
           ...question,
-          imageUrl: crop.imageUrl
+          imageUrl: crop.imageUrl,
+          sourcePage: crop.pageNumber
         };
       }
 
@@ -374,6 +374,172 @@ function renderExamsTab(root, exams, onReload) {
     });
 
     return { questions: attached, pageAssets: [] };
+  }
+
+  function updatePreviewImage(index) {
+    const question = parsedQuestions[index];
+    const slot = previewBox.querySelector(`[data-preview-image-slot="${index}"]`);
+    if (!slot || !question) return;
+    slot.innerHTML = question.imageUrl
+      ? `<figure class="question-figure"><img src="${escapeHtml(question.imageUrl)}" alt="Hình câu ${index + 1}"></figure>`
+      : '';
+  }
+
+  function syncPreviewQuestion(index) {
+    if (pendingBatchImports[0]?.questions?.[index]) {
+      pendingBatchImports[0].questions[index] = parsedQuestions[index];
+    }
+  }
+
+  async function openPdfCropper(index) {
+    const question = parsedQuestions[index];
+    const pages = (importedPageAssets || []).filter((page) => page.imageUrl);
+    if (!question || !pages.length) return;
+    let currentPage = Math.max(1, Number(question.sourcePage) || 1);
+    if (!pages.some((page) => page.number === currentPage)) currentPage = pages[0].number;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'pdf-crop-overlay';
+    overlay.innerHTML = `
+      <section class="pdf-crop-panel">
+        <div class="row-between">
+          <strong>Kéo chuột khoanh vùng hình cho câu ${index + 1}</strong>
+          <div class="row">
+            <button type="button" class="btn btn-sm" data-crop-prev>Trang trước</button>
+            <span class="badge badge-neutral" data-crop-page>Trang ${currentPage}</span>
+            <button type="button" class="btn btn-sm" data-crop-next>Trang sau</button>
+            <button type="button" class="btn btn-sm" data-crop-close>Đóng</button>
+          </div>
+        </div>
+        <div class="pdf-crop-stage">
+          <canvas data-crop-canvas></canvas>
+        </div>
+      </section>`;
+    document.body.append(overlay);
+    const canvas = overlay.querySelector('[data-crop-canvas]');
+    const context = canvas.getContext('2d');
+    const pageBadge = overlay.querySelector('[data-crop-page]');
+    const pageImage = new Image();
+    let start = null;
+    let selection = null;
+
+    const draw = () => {
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(pageImage, 0, 0, canvas.width, canvas.height);
+      if (selection) {
+        context.fillStyle = 'rgb(37 99 235 / 0.15)';
+        context.strokeStyle = '#2563eb';
+        context.lineWidth = Math.max(2, canvas.width / 400);
+        context.fillRect(selection.x, selection.y, selection.width, selection.height);
+        context.strokeRect(selection.x, selection.y, selection.width, selection.height);
+      }
+    };
+
+    const loadPage = async () => {
+      const page = pages.find((candidate) => candidate.number === currentPage) || pages[0];
+      await new Promise((resolve, reject) => {
+        pageImage.onload = resolve;
+        pageImage.onerror = reject;
+        pageImage.src = page.imageUrl;
+      });
+      canvas.width = pageImage.naturalWidth;
+      canvas.height = pageImage.naturalHeight;
+      selection = null;
+      draw();
+      pageBadge.textContent = `Trang ${currentPage}/${Math.max(...pages.map((pageItem) => pageItem.number))}`;
+    };
+
+    const point = (event) => {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (event.clientX - rect.left) * canvas.width / rect.width,
+        y: (event.clientY - rect.top) * canvas.height / rect.height
+      };
+    };
+
+    canvas.addEventListener('pointerdown', (event) => {
+      start = point(event);
+      selection = null;
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (!start) return;
+      const current = point(event);
+      selection = {
+        x: Math.min(start.x, current.x),
+        y: Math.min(start.y, current.y),
+        width: Math.abs(current.x - start.x),
+        height: Math.abs(current.y - start.y)
+      };
+      draw();
+    });
+    canvas.addEventListener('pointerup', async () => {
+      if (!selection || selection.width < 20 || selection.height < 20) {
+        start = null;
+        selection = null;
+        draw();
+        return;
+      }
+      const cropCanvas = document.createElement('canvas');
+      cropCanvas.width = Math.max(1, Math.round(selection.width));
+      cropCanvas.height = Math.max(1, Math.round(selection.height));
+      cropCanvas.getContext('2d', { alpha: false }).drawImage(
+        pageImage,
+        selection.x,
+        selection.y,
+        selection.width,
+        selection.height,
+        0,
+        0,
+        cropCanvas.width,
+        cropCanvas.height
+      );
+      question.imageUrl = await compressImageToWebp(cropCanvas.toDataURL('image/png'), 1200, 0.92);
+      question.sourcePage = currentPage;
+      syncPreviewQuestion(index);
+      updatePreviewImage(index);
+      overlay.remove();
+    });
+
+    overlay.querySelector('[data-crop-prev]').addEventListener('click', async () => {
+      const currentIndex = pages.findIndex((page) => page.number === currentPage);
+      currentPage = pages[Math.max(0, currentIndex - 1)].number;
+      await loadPage();
+    });
+    overlay.querySelector('[data-crop-next]').addEventListener('click', async () => {
+      const currentIndex = pages.findIndex((page) => page.number === currentPage);
+      currentPage = pages[Math.min(pages.length - 1, currentIndex + 1)].number;
+      await loadPage();
+    });
+    overlay.querySelector('[data-crop-close]').addEventListener('click', () => overlay.remove());
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) overlay.remove();
+    });
+    await loadPage();
+  }
+
+  function bindPreviewMediaControls() {
+    previewBox.querySelectorAll('[data-recrop-question]').forEach((button) => {
+      button.addEventListener('click', () => openPdfCropper(Number(button.dataset.recropQuestion)));
+    });
+    previewBox.querySelectorAll('[data-question-image-input]').forEach((input) => {
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const index = Number(input.dataset.questionImageInput);
+        parsedQuestions[index].imageUrl = await compressImageToWebp(file);
+        syncPreviewQuestion(index);
+        updatePreviewImage(index);
+      });
+    });
+    previewBox.querySelectorAll('[data-remove-question-image]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const index = Number(button.dataset.removeQuestionImage);
+        parsedQuestions[index].imageUrl = '';
+        syncPreviewQuestion(index);
+        updatePreviewImage(index);
+      });
+    });
   }
 
   function resetExamEditor() {
@@ -387,6 +553,7 @@ function renderExamsTab(root, exams, onReload) {
     document.getElementById('new-exam-shuffle-opt').checked = false;
     lastFilename = '';
     parsedQuestions = [];
+    editorDirty = true;
     previewBox.style.display = 'none';
     previewBox.innerHTML = '';
     parsedPageAssets = [];
@@ -406,50 +573,49 @@ function renderExamsTab(root, exams, onReload) {
     previewParse();
   });
 
+  rawTextEl.addEventListener('input', () => {
+    editorDirty = true;
+  });
+
   document.getElementById('quiz-file-input').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     lastFilename = file.name;
     importedPageAssets = [];
+    let importResult = null;
     try {
-      const isDocument = /\.(pdf|docx?)$/i.test(file.name);
-      if (isDocument) {
-        previewBox.style.display = 'flex';
-        previewBox.innerHTML = `
-          <div class="import-progress" role="status" aria-live="polite">
-            <span class="loading-spinner" aria-hidden="true"></span>
-            <div class="import-progress-content">
-              <strong>Đang tạo đề từ ${escapeHtml(file.name)}</strong>
-              <span id="import-progress-label">Đang đọc trang PDF...</span>
-            </div>
-          </div>`;
-        const documentData = await extractDocumentData(file, ({ pageNumber, totalPages }) => {
+      previewBox.style.display = 'flex';
+      previewBox.innerHTML = `
+        <div class="import-progress" role="status" aria-live="polite">
+          <span class="loading-spinner" aria-hidden="true"></span>
+          <div class="import-progress-content">
+            <strong>Đang tạo đề từ ${escapeHtml(file.name)}</strong>
+            <span id="import-progress-label">Đang khởi tạo bộ phân tích...</span>
+          </div>
+        </div>`;
+      importResult = await parseExamFile(file, {
+        onProgress: (message) => {
           const label = document.getElementById('import-progress-label');
-          if (label) label.textContent = `Đang xử lý trang ${pageNumber}/${totalPages}`;
-        });
-        rawTextEl.value = documentData.text;
-        importedPageAssets = documentData.pages || [];
-      } else {
-        rawTextEl.value = await file.text();
-      }
+          if (label) label.textContent = message;
+        }
+      });
+      rawTextEl.value = importResult.rawText;
+      importedPageAssets = importResult.pages || [];
     } catch (err) {
       previewBox.style.display = 'flex';
       previewBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(`Không thể đọc file: ${err.message || 'Lỗi không xác định.'}`)}</div>`;
       return;
     }
     pendingBatchImports = [];
-    const variants = /\.(pdf|docx?)$/i.test(file.name) ? splitDocumentIntoExams(rawTextEl.value) : [];
-    if (variants.length > 1) {
-      const answerKeys = parseDocumentAnswerKeys(rawTextEl.value);
-      pendingBatchImports = variants
-        .map((variant) => {
+    if (importResult?.exams?.length > 1) {
+      pendingBatchImports = importResult.exams
+        .map((exam) => {
           try {
-            const questions = applyAnswerKey(parseQuizContent(variant.text, 'batch.txt'), answerKeys[variant.code]);
-            const attached = attachImportedPages(questions);
+            const attached = attachImportedPages(exam.questions);
             return {
-              code: variant.code,
-              title: `Đề thi thử - Mã đề ${variant.code}`,
-              text: variant.text,
+              code: exam.code,
+              title: exam.title,
+              text: exam.text,
               questions: attached.questions,
               pageAssets: attached.pageAssets
             };
@@ -463,10 +629,14 @@ function renderExamsTab(root, exams, onReload) {
         rawTextEl.value = pendingBatchImports[0].text || rawTextEl.value;
         document.getElementById('new-exam-title').value = pendingBatchImports[0].title;
         document.getElementById('save-exam-btn').textContent = `Lưu tất cả ${pendingBatchImports.length} đề`;
-        previewParse();
+        previewParse({
+          questions: pendingBatchImports[0].questions,
+          pageAssets: pendingBatchImports[0].pageAssets
+        });
         previewBox.insertAdjacentHTML(
           'afterbegin',
-          `<div class="alert alert-success">Nhận diện <strong>${pendingBatchImports.length}</strong> mã đề: ${pendingBatchImports
+          `${importResult.warnings?.map((warning) => `<div class="alert alert-warning">${escapeHtml(warning)}</div>`).join('') || ''}
+          <div class="alert alert-success">Nhận diện <strong>${pendingBatchImports.length}</strong> mã đề: ${pendingBatchImports
             .map((item) => `${escapeHtml(item.code)} (${item.questions.length} câu)`)
             .join(', ')}</div>`
         );
@@ -478,15 +648,30 @@ function renderExamsTab(root, exams, onReload) {
       document.getElementById('new-exam-title').value = file.name.replace(/\.[^.]+$/, '');
     }
     document.getElementById('save-exam-btn').textContent = 'Lưu & Tạo link chia sẻ';
-    previewParse();
+    const attached = attachImportedPages(importResult.questions);
+    previewParse({ questions: attached.questions, pageAssets: attached.pageAssets });
+    if (importResult?.warnings?.length) {
+      previewBox.insertAdjacentHTML(
+        'afterbegin',
+        importResult.warnings.map((warning) =>
+          `<div class="alert alert-warning">${escapeHtml(warning)}</div>`
+        ).join('')
+      );
+    }
   });
 
-  function previewParse() {
+  function previewParse(staged = null) {
     try {
-      parsedQuestions = parseQuizContent(rawTextEl.value, lastFilename);
-      const attached = attachImportedPages(parsedQuestions);
-      parsedQuestions = attached.questions;
-      parsedPageAssets = attached.pageAssets;
+      if (staged?.questions) {
+        parsedQuestions = staged.questions;
+        parsedPageAssets = staged.pageAssets || [];
+      } else {
+        parsedQuestions = parseQuizContent(rawTextEl.value, lastFilename);
+        const attached = attachImportedPages(parsedQuestions);
+        parsedQuestions = attached.questions;
+        parsedPageAssets = attached.pageAssets;
+      }
+      editorDirty = false;
       const letters = ['A', 'B', 'C', 'D'];
       const subLetters = ['a', 'b', 'c', 'd'];
       const typeLabel = {
@@ -502,10 +687,24 @@ function renderExamsTab(root, exams, onReload) {
           .slice(0, 6)
           .map(
             (q, i) => `
-          <div class="question-card" style="padding:0.875rem;">
+          <div class="question-card" data-preview-question="${i}" style="padding:0.875rem;">
             ${q.section ? `<div class="muted" style="font-size:0.8rem; font-weight:700; margin-bottom:0.25rem;">${escapeHtml(q.section)}</div>` : ''}
             <strong>Câu ${i + 1} (${q.points}đ - ${typeLabel[q.type] || 'Trắc nghiệm'}):</strong> ${renderPromptHtml(q.prompt)}
-            ${q.imageUrl ? `<div class="muted" style="font-size:0.82rem; margin-top:0.25rem;">🖼 Có hình minh họa đính kèm</div>` : ''}
+            <div data-preview-image-slot="${i}">
+              ${q.imageUrl ? `<figure class="question-figure"><img src="${escapeHtml(q.imageUrl)}" alt="Hình câu ${i + 1}"></figure>` : ''}
+            </div>
+            <div class="row" style="margin-top:0.5rem;gap:0.35rem;">
+              <label class="btn btn-sm">
+                Thay hình
+                <input type="file" accept="image/*" data-question-image-input="${i}" hidden>
+              </label>
+              ${importedPageAssets.some((page) => page.imageUrl)
+                ? `<button type="button" class="btn btn-sm" data-recrop-question="${i}">Cắt hình từ PDF</button>`
+                : ''}
+              ${q.imageUrl
+                ? `<button type="button" class="btn btn-sm btn-danger" data-remove-question-image="${i}">Xóa hình</button>`
+                : ''}
+            </div>
             ${
               q.type === 'mcq'
                 ? `<div class="muted" style="font-size:0.875rem; margin-top:0.25rem;">
@@ -526,6 +725,7 @@ function renderExamsTab(root, exams, onReload) {
           .join('')}
         ${parsedQuestions.length > 6 ? `<p class="muted">... và ${parsedQuestions.length - 6} câu hỏi khác.</p>` : ''}
       `;
+      bindPreviewMediaControls();
       renderMath(previewBox);
       return true;
     } catch (err) {
@@ -574,7 +774,8 @@ function renderExamsTab(root, exams, onReload) {
       return;
     }
 
-    if (!previewParse() || !parsedQuestions.length) return;
+    if (editorDirty && !previewParse()) return;
+    if (!parsedQuestions.length) return;
 
     try {
       const editingExam = editingExamId ? exams.find((exam) => exam.id === editingExamId) : null;

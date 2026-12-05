@@ -290,7 +290,7 @@ function buildDisplayQuestions(exam) {
     };
   });
 
-  if (exam.shuffleQuestions === false) return rawQuestions;
+  if (exam.shuffleQuestions !== true) return rawQuestions;
 
   // Group by section so Phần I, II, III, IV stay in order while questions inside each section shuffle
   const groups = [];

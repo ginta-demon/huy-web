@@ -2,7 +2,7 @@ import { initBackend, isCloudMode } from './store.js';
 import { renderStudentPortal } from './student-view.js';
 import { renderAdminPortal } from './admin-view.js';
 
-export const APP_VERSION = '1.1.7';
+export const APP_VERSION = '1.1.10';
 
 async function bootstrap() {
   const modePill = document.getElementById('backend-mode-pill');
@@ -25,8 +25,9 @@ async function bootstrap() {
     const params = new URLSearchParams(window.location.search);
     const mode = params.get('mode');
     const examId = params.get('exam');
+    const hash = window.location.hash || '';
 
-    if (mode === 'admin' || window.location.hash === '#admin') {
+    if (mode === 'admin' || hash.startsWith('#admin')) {
       navAdmin.classList.add('btn-primary');
       navStudent.classList.remove('btn-primary');
       await renderAdminPortal(mainEl);
@@ -50,6 +51,7 @@ async function bootstrap() {
   });
 
   window.addEventListener('popstate', route);
+  window.addEventListener('hashchange', route);
   await route();
 }
 
