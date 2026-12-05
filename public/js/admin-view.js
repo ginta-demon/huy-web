@@ -12,6 +12,7 @@ import {
   getUsageStats
 } from './store.js';
 import { parseQuizContent, serializeQuestionsAsText } from './parser.js';
+import { extractDocumentText } from './document-import.js';
 import { gradeQuestion } from './student-view.js';
 import {
   escapeHtml,
@@ -252,7 +253,7 @@ function renderExamsTab(root, exams, onReload) {
         <div class="row-between">
           <div>
             <h2 id="exam-editor-heading">Tải lên / Tạo đề bài mới</h2>
-            <p class="muted">Hỗ trợ tải file <code>.txt</code>, <code>.json</code>, <code>.csv</code> hoặc dán trực tiếp nội dung câu hỏi.</p>
+            <p class="muted">Hỗ trợ tải file <code>.txt</code>, <code>.json</code>, <code>.csv</code>, <code>.pdf</code>, <code>.docx</code>, <code>.md</code> hoặc dán trực tiếp nội dung câu hỏi.</p>
           </div>
           <button type="button" id="load-sample-btn" class="btn btn-sm">Nạp mẫu đề chuẩn</button>
         </div>
@@ -277,8 +278,8 @@ function renderExamsTab(root, exams, onReload) {
 
           <div class="grid-2">
             <div class="field" style="margin-block-end:0;">
-              <label for="quiz-file-input">Chọn file đề (.txt, .json, .csv)</label>
-              <input type="file" id="quiz-file-input" accept=".txt,.json,.csv">
+              <label for="quiz-file-input">Chọn file đề (.txt, .json, .csv, .pdf, .docx)</label>
+              <input type="file" id="quiz-file-input" accept=".txt,.json,.csv,.pdf,.docx,.doc,.md">
             </div>
             <div class="field" style="margin-block-end:0; justify-content:flex-end;">
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; min-height:40px;">
@@ -360,7 +361,14 @@ function renderExamsTab(root, exams, onReload) {
     if (!file) return;
     lastFilename = file.name;
     try {
-      rawTextEl.value = await file.text();
+      const isDocument = /\.(pdf|docx?)$/i.test(file.name);
+      if (isDocument) {
+        previewBox.style.display = 'flex';
+        previewBox.innerHTML = `<div class="alert alert-info">Đang trích xuất nội dung từ <strong>${escapeHtml(file.name)}</strong>...</div>`;
+        rawTextEl.value = await extractDocumentText(file);
+      } else {
+        rawTextEl.value = await file.text();
+      }
     } catch (err) {
       previewBox.style.display = 'flex';
       previewBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(`Không thể đọc file: ${err.message || 'Lỗi không xác định.'}`)}</div>`;

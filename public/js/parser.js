@@ -290,7 +290,7 @@ export function normalizeShortAnswer(val) {
 export function stripAnswerMetadata(text) {
   return String(text || '')
     .split(/\r?\n/)
-    .filter((line) => !/^\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so|Answer|Key|Hình|Hinh|Ảnh|Anh|Image)\s*[:：]/i.test(line))
+    .filter((line) => !/^\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so|Answer|Key)\s*[:：]/i.test(line))
     .join('\n')
     .replace(/\s*(?:\[|\(|—|-)?\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so)\s*[:：]\s*(?:Đúng|Dung|Sai|D|S|True|False|[A-D]|[^)\]}\n]+)\s*(?:\]|\))?\s*$/iu, '')
     .trim();
