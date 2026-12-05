@@ -3,7 +3,7 @@ import {
   getExamById,
   createSubmission
 } from './store.js';
-import { normalizeShortAnswer, sanitizeImageUrl, stripAnswerMetadata } from './parser.js';
+import { normalizeShortAnswer, sanitizeImageUrl, stripAnswerMetadata, extractPromptImage } from './parser.js';
 import {
   escapeHtml,
   renderMath,
@@ -387,7 +387,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           : '';
       if (q.section) lastSection = q.section;
 
-      const safeImg = sanitizeImageUrl(q.imageUrl);
+      const safeImg = sanitizeImageUrl(q.imageUrl || extractPromptImage(q.prompt));
       const imgHtml = safeImg
         ? `<figure class="question-figure"><img src="${escapeHtml(safeImg)}" alt="Hình minh họa câu ${idx + 1}" loading="lazy"></figure>`
         : '';

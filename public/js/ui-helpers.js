@@ -12,6 +12,13 @@ export function renderPromptHtml(text) {
   const blocks = [];
   let i = 0;
 
+  const renderInlineImages = (value) =>
+    escapeHtml(value).replace(
+      /!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/gi,
+      (_match, alt, url) =>
+        `<figure class="question-figure"><img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" loading="lazy"></figure>`
+    );
+
   while (i < lines.length) {
     const line = lines[i].trim();
     if (!line) {
@@ -37,7 +44,7 @@ export function renderPromptHtml(text) {
         if (separator) {
           const body = markdownRows.slice(2).map(parseRow);
           blocks.push(
-            `<div class="table-wrapper"><table class="data-table"><thead><tr>${header
+            `<div class="table-wrapper"><table class="data-table question-table"><thead><tr>${header
               .map((cell) => `<th>${escapeHtml(cell)}</th>`)
               .join('')}</tr></thead><tbody>${body
               .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
@@ -49,24 +56,26 @@ export function renderPromptHtml(text) {
       i--;
     }
 
-    const keyValueRows = [];
+    const pipeRows = [];
     if (/^-\s*.+:\s*.+/.test(line)) {
       const keyValueStart = i;
       while (i < lines.length) {
-        const row = lines[i].trim().match(/^-\s*(.+?):\s*(.+)$/);
-        if (!row || !row[2].includes('|')) break;
-        keyValueRows.push([row[1].trim(), row[2].split('|').map((cell) => cell.trim())]);
+        const row = lines[i].trim().match(/^-\s*(.+?):\s*(.*)$/);
+        if (!row) break;
+        const values = row[2].split('|').map((cell) => cell.trim()).filter(Boolean);
+        if (values.length < 2) break;
+        pipeRows.push([row[1].trim(), values]);
         i++;
       }
-      if (keyValueRows.length >= 2) {
-        const columnCount = keyValueRows[0][1].length;
-        const hasConsistentColumns = keyValueRows.every((row) => row[1].length === columnCount);
-        if (hasConsistentColumns) {
+      if (pipeRows.length >= 2) {
+        const columnCount = pipeRows[0][1].length;
+        const consistent = pipeRows.every((row) => row[1].length === columnCount);
+        if (consistent) {
           blocks.push(
-            `<div class="table-wrapper"><table class="data-table"><tbody>${keyValueRows
+            `<div class="table-wrapper"><table class="data-table question-table"><tbody>${pipeRows
               .map(
-                (row, rowIndex) =>
-                  `<tr>${rowIndex === 0 ? `<th scope="row">${escapeHtml(row[0])}</th>` : `<th scope="row">${escapeHtml(row[0])}</th>`}${row[1]
+                (row) =>
+                  `<tr><th scope="row">${escapeHtml(row[0])}</th>${row[1]
                     .map((cell) => `<td>${escapeHtml(cell)}</td>`)
                     .join('')}</tr>`
               )
@@ -78,11 +87,20 @@ export function renderPromptHtml(text) {
       i = keyValueStart;
     }
 
-    const imageMatch = line.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
-    if (imageMatch) {
-      blocks.push(
-        `<figure class="question-figure"><img src="${escapeHtml(imageMatch[2])}" alt="${escapeHtml(imageMatch[1])}" loading="lazy"></figure>`
-      );
+    if (/^<img\b/i.test(line)) {
+      const safe = line.match(/src=["'](https?:\/\/[^"']+|data:image\/[^"']+)["']/i);
+      if (safe) {
+        const alt = line.match(/alt=["']([^"']*)["']/i)?.[1] || 'Hình minh họa';
+        blocks.push(
+          `<figure class="question-figure"><img src="${escapeHtml(safe[1])}" alt="${escapeHtml(alt)}" loading="lazy"></figure>`
+        );
+        i++;
+        continue;
+      }
+    }
+
+    if (/!\[[^\]]*\]\((?:https?:\/\/|data:image\/)/i.test(line)) {
+      blocks.push(`<div>${renderInlineImages(line)}</div>`);
       i++;
       continue;
     }

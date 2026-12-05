@@ -570,6 +570,52 @@ textarea {
   font-weight: 600;
 }
 
+.question-table,
+.question-table thead,
+.question-table tbody,
+.question-table tr,
+.question-table th,
+.question-table td {
+  display: table;
+}
+
+.question-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.question-table thead,
+.question-table tbody {
+  display: table-header-group;
+}
+
+.question-table tbody {
+  display: table-row-group;
+}
+
+.question-table tr {
+  display: table-row;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+
+.question-table th,
+.question-table td {
+  display: table-cell;
+  padding: 0.65rem 0.75rem;
+  text-align: center;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.question-table tbody th {
+  position: static;
+  text-align: left;
+  background: var(--surface-muted);
+}
+
 @container (width < 640px) {
   .data-table,
   .data-table thead,
@@ -610,6 +656,65 @@ textarea {
     font-weight: 600;
     color: var(--text-muted);
   }
+}
+
+.question-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.question-table,
+.question-table thead,
+.question-table tbody,
+.question-table tr,
+.question-table th,
+.question-table td {
+  display: table-cell;
+}
+
+.question-table,
+.question-table thead,
+.question-table tbody,
+.question-table tr {
+  display: revert;
+}
+
+.question-table {
+  display: table;
+}
+
+.question-table thead {
+  display: table-header-group;
+}
+
+.question-table tbody {
+  display: table-row-group;
+}
+
+.question-table tr {
+  display: table-row;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+
+.question-table th,
+.question-table td {
+  display: table-cell;
+  text-align: center;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.question-table tbody th {
+  position: static;
+  text-align: left;
+  background: var(--surface-muted);
+}
+
+.question-table td::before {
+  content: none;
 }
 
 /* Simple Bar Chart */

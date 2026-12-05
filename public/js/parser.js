@@ -290,10 +290,20 @@ export function normalizeShortAnswer(val) {
 export function stripAnswerMetadata(text) {
   return String(text || '')
     .split(/\r?\n/)
-    .filter((line) => !/^\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so|Answer|Key)\s*[:：]/i.test(line))
+    .filter((line) => !/^\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so|Answer|Key|Hình|Hinh|Ảnh|Anh|Image)\s*[:：]/i.test(line))
     .join('\n')
     .replace(/\s*(?:\[|\(|—|-)?\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so)\s*[:：]\s*(?:Đúng|Dung|Sai|D|S|True|False|[A-D]|[^)\]}\n]+)\s*(?:\]|\))?\s*$/iu, '')
     .trim();
+}
+
+export function extractPromptImage(text) {
+  const raw = String(text || '');
+  return (
+    raw.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i)?.[2] ||
+    raw.match(/<img[^>]+src=["'](https?:\/\/[^"']+|data:image\/[^"']+)["']/i)?.[1] ||
+    raw.match(/(?:^|\n)\s*(?:Hình|Hinh|Ảnh|Anh|Image)\s*[:：]\s*(https?:\/\/\S+|data:image\/\S+)/i)?.[1] ||
+    ''
+  );
 }
 
 function normalizeQuestion(q, idx) {
@@ -301,9 +311,13 @@ function normalizeQuestion(q, idx) {
   const type = validTypes.includes(q.type) ? q.type : 'mcq';
   const options = Array.isArray(q.options) ? q.options.map((o) => String(o).trim()).filter(Boolean) : [];
   const promptText = stripAnswerMetadata(q.prompt);
-  const markdownImage = promptText.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
+  const rawPrompt = String(q.prompt || '');
+  const markdownImage = rawPrompt.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
+  const htmlImage = rawPrompt.match(/<img[^>]+src=["'](https?:\/\/[^"']+|data:image\/[^"']+)["']/i);
+  const fieldImage = rawPrompt.match(/(?:^|\n)\s*(?:Hình|Hinh|Ảnh|Anh|Image)\s*[:：]\s*(https?:\/\/\S+|data:image\/\S+)/i);
   const cleanedPrompt = promptText
     .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/gi, '')
+    .replace(/<img\b[^>]*>/gi, '')
     .trim();
   const items = Array.isArray(q.items)
     ? q.items.map((it) => ({
@@ -317,7 +331,7 @@ function normalizeQuestion(q, idx) {
     type,
     section: String(q.section || '').trim(),
     prompt: cleanedPrompt,
-    imageUrl: sanitizeImageUrl(markdownImage?.[2] || q.imageUrl),
+    imageUrl: sanitizeImageUrl(markdownImage?.[2] || htmlImage?.[1] || fieldImage?.[1] || q.imageUrl),
     options: type === 'mcq' ? options : [],
     correctIndex:
       type === 'mcq'
