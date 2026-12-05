@@ -159,18 +159,16 @@ export async function initBackend() {
   }
   if (fb) return { mode: 'cloud' };
 
-  const [modApp, modAuth, modFs, modStorage] = await Promise.all([
+  const [modApp, modAuth, modFs] = await Promise.all([
     import('https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js'),
     import('https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js'),
-    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js'),
-    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-storage.js')
+    import('https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js')
   ]);
 
   const app = modApp.initializeApp(FIREBASE_CONFIG);
   const auth = modAuth.getAuth(app);
   const db = modFs.getFirestore(app);
-  const storage = modStorage.getStorage(app);
-  fb = { app, auth, db, storage, modAuth, modFs, modStorage };
+  fb = { app, auth, db, modAuth, modFs };
   return { mode: 'cloud' };
 }
 
@@ -283,57 +281,58 @@ export async function getExamById(examId, { bypassCache = false } = {}) {
     if (found) setCachedExam(found);
     return found;
   }
-  const { doc, getDoc } = fb.modFs;
+  const { collection, doc, getDoc, getDocs } = fb.modFs;
   const snap = await getDoc(doc(fb.db, 'exams', examId));
   recordUsage({ reads: 1 });
   if (!snap.exists()) return null;
-  const exam = { id: snap.id, ...snap.data() };
+  let exam = { id: snap.id, ...snap.data() };
+  const assetsSnap = await getDocs(collection(doc(fb.db, 'examAssets', examId), 'assets'));
+  recordUsage({ reads: Math.max(1, assetsSnap.size) });
+  if (!assetsSnap.empty) {
+    const assets = new Map(assetsSnap.docs.map((assetDoc) => [assetDoc.id, assetDoc.data().imageUrl]));
+    exam = {
+      ...exam,
+      pageAssets: (exam.pageAssets || []).map((page) =>
+        page.assetId ? { ...page, imageUrl: assets.get(page.assetId) || '' } : page
+      ),
+      questions: (exam.questions || []).map((question) => {
+        let prompt = String(question.prompt || '');
+        for (const [assetId, imageUrl] of assets) {
+          prompt = prompt.replaceAll(`asset:${assetId}`, imageUrl);
+        }
+        return {
+          ...question,
+          prompt,
+          imageUrl: question.assetId ? assets.get(question.assetId) || '' : question.imageUrl
+        };
+      })
+    };
+  }
   setCachedExam(exam);
   return exam;
 }
 
-function dataUrlToBlob(dataUrl) {
-  const match = String(dataUrl).match(/^data:(image\/[^;]+)[;,]/i);
-  const contentType = match?.[1] || 'image/jpeg';
-  const [header, payload] = String(dataUrl).split(',', 2);
-  if (!payload) throw new Error('Dữ liệu hình ảnh không hợp lệ.');
-  if (header.includes(';base64')) {
-    const binary = atob(payload);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new Blob([bytes], { type: contentType });
-  }
-  return new Blob([decodeURIComponent(payload)], { type: contentType });
-}
-
-async function uploadDataUrl(examId, dataUrl, key) {
-  if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return dataUrl;
-  const blob = dataUrlToBlob(dataUrl);
-  const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, '-');
-  const storageRef = fb.modStorage.ref(fb.storage, `exam-assets/${examId}/${safeKey}.jpg`);
-  await fb.modStorage.uploadBytes(storageRef, blob, {
-    contentType: blob.type || 'image/jpeg',
-    cacheControl: 'public,max-age=31536000'
-  });
-  recordUsage({ writes: 1 });
-  return fb.modStorage.getDownloadURL(storageRef);
-}
-
-async function moveEmbeddedImagesToStorage(examId, examData) {
+async function moveEmbeddedImagesToFirestore(examId, examData) {
   if (!fb) return examData;
-  const cache = new Map();
-  const upload = async (dataUrl, key) => {
+  const storeAsset = async (dataUrl, assetId) => {
     if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return dataUrl;
-    if (!cache.has(dataUrl)) cache.set(dataUrl, await uploadDataUrl(examId, dataUrl, key));
-    return cache.get(dataUrl);
+    const size = new Blob([dataUrl]).size;
+    if (size > 900 * 1024) throw new Error(`Hình trang/phần đề quá lớn (${Math.ceil(size / 1024)} KB). Hãy tải PDF rõ nét hơn và tách đề nhỏ hơn.`);
+    const { doc, setDoc } = fb.modFs;
+    await setDoc(doc(fb.db, 'examAssets', examId, 'assets', assetId), { imageUrl: dataUrl });
+    recordUsage({ writes: 1 });
+    return '';
   };
 
   const pageAssets = [];
   for (let i = 0; i < (examData.pageAssets || []).length; i++) {
     const page = examData.pageAssets[i];
+    const assetId = `page-${page.number || i + 1}`;
+    await storeAsset(page.imageUrl, assetId);
     pageAssets.push({
       ...page,
-      imageUrl: await upload(page.imageUrl, `page-${page.number || i + 1}`)
+      imageUrl: '',
+      assetId
     });
   }
 
@@ -342,13 +341,20 @@ async function moveEmbeddedImagesToStorage(examId, examData) {
     const question = examData.questions[i];
     let prompt = String(question.prompt || '');
     for (const dataUrl of prompt.match(/data:image\/[^)\s"'<>]+/gi) || []) {
-      const uploadedUrl = await upload(dataUrl, `question-${i + 1}-prompt`);
-      prompt = prompt.replace(dataUrl, uploadedUrl);
+      const assetId = `question-${i + 1}-prompt`;
+      await storeAsset(dataUrl, assetId);
+      prompt = prompt.replace(dataUrl, `asset:${assetId}`);
+    }
+    let assetId = '';
+    if (question.imageUrl && String(question.imageUrl).startsWith('data:image/')) {
+      assetId = `question-${i + 1}`;
+      await storeAsset(question.imageUrl, assetId);
     }
     questions.push({
       ...question,
       prompt,
-      imageUrl: await upload(question.imageUrl, `question-${i + 1}`)
+      imageUrl: '',
+      assetId
     });
   }
   return { ...examData, pageAssets, questions };
@@ -357,7 +363,7 @@ async function moveEmbeddedImagesToStorage(examId, examData) {
 export async function saveExam(examData) {
   await initBackend();
   const id = examData.id || `exam-${Date.now().toString(36)}`;
-  const storageExam = await moveEmbeddedImagesToStorage(id, examData);
+  const storageExam = await moveEmbeddedImagesToFirestore(id, examData);
   const payload = {
     title: storageExam.title.trim(),
     description: (storageExam.description || '').trim(),

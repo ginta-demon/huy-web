@@ -91,7 +91,7 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
           'title', 'description', 'isPublished', 'timeLimitMinutes',
           'questions', 'shuffleQuestions', 'shuffleOptions',
-          'createdAt', 'updatedAt', 'createdBy'
+          'pageAssets', 'createdAt', 'updatedAt', 'createdBy'
         ]) &&
         hasRequiredFields(['title', 'isPublished', 'timeLimitMinutes', 'questions']) &&
         isValidString(data.title, 1, 200) &&
@@ -105,6 +105,7 @@ service cloud.firestore {
         data.questions.size() <= 200 &&
         (!('shuffleQuestions' in data) || data.shuffleQuestions is bool) &&
         (!('shuffleOptions' in data) || data.shuffleOptions is bool) &&
+        (!('pageAssets' in data) || (data.pageAssets is list && data.pageAssets.size() <= 500)) &&
         (!('createdAt' in data) || isValidTimestampOrString(data.createdAt)) &&
         (!('updatedAt' in data) || isValidTimestampOrString(data.updatedAt)) &&
         isValidOptionalString(data, 'createdBy', 128);
@@ -159,6 +160,16 @@ service cloud.firestore {
         isValidExam(request.resource.data) &&
         (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
         (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy);
+      allow delete: if isAdmin();
+    }
+
+    // Imported PDF raster assets are stored separately to stay below exam document size limits.
+    match /examAssets/{examId}/assets/{assetId} {
+      allow read: if get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true || isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['imageUrl'])
+        && request.resource.data.imageUrl is string
+        && request.resource.data.imageUrl.size() <= 900 * 1024;
       allow delete: if isAdmin();
     }
 
