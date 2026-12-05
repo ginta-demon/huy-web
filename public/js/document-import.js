@@ -591,13 +591,38 @@ export async function extractPdfData(file, onProgress = () => {}) {
         const referencesVisual = /(?:hình\s+(?:bên|vẽ|dưới|sau)|như\s+hình|đồ\s*thị|đô\s*thị|phần\s+tô\s+màu|biểu\s+đồ|bảng\s+biến\s+thiên|sơ\s+đồ)/i.test(questionText);
         if (!referencesVisual) return null;
         const isTable = /bảng\s+(?:biến\s+thiên|sau|dưới)|bảng\s+như/i.test(questionText);
-        const cropLeft = Math.round(canvas.width * (isTable ? 0.24 : 0.72));
-        const cropTop = Math.max(0, top - Math.round(2 * scale));
-        const cropRight = canvas.width - Math.round(12 * scale);
-        const cropBottom = Math.min(
-          canvas.height - Math.round(60 * scale),
-          bottom - Math.round(8 * scale)
-        );
+        const optionItem = questionItems
+          .filter((item) => /^A\.$/.test(item.text.trim()))
+          .sort((a, b) => b.y - a.y)[0];
+        const tableItems = isTable
+          ? questionItems.filter((item) => item.y < marker.item.y - 25 && item.y > bottomPdfY + 12)
+          : [];
+        const tableLeft = tableItems.length ? Math.min(...tableItems.map((item) => item.x)) : 0;
+        const tableRight = tableItems.length
+          ? Math.max(...tableItems.map((item) => item.x + item.width))
+          : 0;
+        const cropLeft = isTable
+          ? Math.max(0, Math.round((tableLeft - 12) * scale))
+          : Math.round(canvas.width * 0.72);
+        const cropTop = isTable
+          ? Math.max(0, Math.round((viewport.convertToViewportPoint(
+              marker.item.x,
+              Math.max(...tableItems.map((item) => item.y))
+            )[1] - 10) * scale))
+          : Math.max(0, top - Math.round(2 * scale));
+        const cropRight = isTable
+          ? Math.min(canvas.width, Math.round((tableRight + 12) * scale))
+          : canvas.width - Math.round(12 * scale);
+        const cropBottom = isTable && optionItem
+          ? Math.min(
+              canvas.height,
+              viewport.convertToViewportPoint(marker.item.x, optionItem.y)[1] * scale -
+                Math.round(10 * scale)
+            )
+          : Math.min(
+              canvas.height - Math.round(60 * scale),
+              bottom - Math.round(8 * scale)
+            );
         const cropWidth = cropRight - cropLeft;
         const cropHeight = cropBottom - cropTop;
         if (cropWidth < 45 || cropHeight < 35) return null;

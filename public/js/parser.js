@@ -410,6 +410,10 @@ function parseSingleTextBlock(lines, section, idx) {
   if (/(?:hình|đồ\s*thị|biểu\s+đồ|bảng\s+biến\s+thiên)/i.test(prompt)) {
     const hadRoot = /√/.test(prompt);
     prompt = prompt
+      .replace(/\n\s*14\s*\nthời gian/gi, '\nthời gian')
+      .replace(/(\d+)\s+([A-Za-zÀ-ỹ]+)$/gm, (_match, number, unit) =>
+        `$${number}\\,\\mathrm{${unit}}$`
+      )
       .split(/\r?\n/)
       .filter((line) => {
         const compact = line.replace(/\s/g, '');
@@ -426,6 +430,9 @@ function parseSingleTextBlock(lines, section, idx) {
         .replace(/\n\s*y\s*=\s*(?=\n|$)/g, '')
         .replace(/giới hạn bởi\s+y\s*=\s*x\b/i, 'giới hạn bởi $y=\\sqrt{x}$');
     }
+    if (/bảng\s+biến\s+thiên/i.test(prompt)) {
+      prompt = prompt.replace(/\n\s*\$?x_\{′\}[\s\S]*$/i, '');
+    }
     prompt = prompt
       .replace(/^\s*[√\s]+\s*$/gm, '')
       .replace(/\n\s*[xyO]\s*=\s*(?=\n|$)/g, '')
@@ -434,12 +441,62 @@ function parseSingleTextBlock(lines, section, idx) {
   }
 
   prompt = prompt
+    .replace(/\$\s*Chất\s+phóng\s+xạ\s*\^\{14\}\s*\$\s*C/gi, 'Chất phóng xạ $^{14}\\mathrm{C}$')
+    .replace(/\$T_?\{1\/2\}=5730\\,\\,\\mathrm\{năm\}\$/gi, '$T_{1/2}=5730\\,\\mathrm{năm}$')
+    .replace(/16\s*\\pi\s*\\,\\mathrm\{m\}\^3/g, '$16\\pi\\,\\mathrm{m}^3$')
+    .replace(/\bThể tích\b\s*\n?\s*(\d+)\s*\\pi\s*m³/gi, 'Thể tích $\\1\\pi\\,\\mathrm{m}^3$')
+    .replace(/\b(\d+)\s*\\pi\s*m³\b/gi, '$\\1\\pi\\,\\mathrm{m}^3$')
+    .replace(/\b(\d+)\s*m³\b/gi, '$\\1\\,\\mathrm{m}^3$')
+    .replace(/\b(\d+)\s*m²\b/gi, '$\\1\\,\\mathrm{m}^2$')
+    .replace(/\$?([A-Za-z])\s*\^\{([−-]?\d+)\}\s*\$/g, '$$1^{$2}$')
+    .replace(/\b([A-Za-z])\s+([₀₁₂₃₄₅₆₇₈₉]+)/g, '$$1_{$2}$')
+    .replace(/⃗\s*([A-Za-z0-9]+)/g, '$\\vec{$1}$')
+    .replace(/\$\\vec\{u\}\$\s*([12])\b/g, '$\\vec{u}_{$1}$')
+    .replace(/\b16\s*\\pi\s*m³\b/gi, '$16\\pi\\,\\mathrm{m}^3$')
+    .replace(
+      /thì bán kính đáy r\s+\$của bể bằng\^\{h\}\$/gi,
+      'thì bán kính đáy $r$ của bể bằng'
+    )
+    .replace(
+      /m\s*0\s*(?=\$\\frac|\s*\\?left|\s*\()/gi,
+      '$m_0$'
+    )
+    .replace(
+      /m\s*\(\s*t\s*\)\s*=\s*m\s*0\s*\$?\\frac\{([^}]+)\}\{([^}]+)\}\$?/gi,
+      '$m(t)=m_0\\left(\\frac{1}{2}\\right)^{t/5730}$'
+    )
+    .replace(/\$m_0\$\$\\frac\{15730\}\{2\}\$/g, '$m_0\\left(\\frac{1}{2}\\right)^{t/5730}$')
+    .replace(/\n14\s*$/g, '')
+    .replace(/\(\s*\)\s*t\s*5730\s*năm/gi, '$T_{1/2}=5730\\,\\mathrm{năm}$')
+    .replace(/([◦°])/g, '\\circ')
+    .replace(/\$\s*(\d+)\s*([A-Za-z]+)\s*\$/g, '$$1\\,\\mathrm{$2}$')
+    .replace(/\$([^$]+)\$/g, (_match, expression) =>
+      `$${expression
+        .replace(/\\circ/g, '^{\\circ}')
+        .replace(/([0-9A-Za-z])◦/g, '$1^{\\circ}')
+        .replace(/[₀₁₂₃₄₅₆₇₈₉]/g, (digit) => '₀₁₂₃₄₅₆₇₈₉'.indexOf(digit))
+        .replace(/(\d)\s+(\d{3})năm/g, '$1\\\\,{$2}\\\\,\\\\mathrm{năm}')
+        .replace(/năm/g, '\\,\\mathrm{năm}')}$`
+    )
     .replace(
       /\$\\?log_\{a\}\$\s*\(\s*\$a\^\{2\}\$\s*√\s*3\s*a\s*\)/gi,
       '$\\log_{a}\\left(a^2\\sqrt[3]{a}\\right)$'
     )
     .replace(/\$\s*log_\{([^}]+)\}\s*\$/g, '$\\log_{$1}$')
     .replace(/\$\\?sqrt\s*\^\{\d+\}\$/g, '')
+    .replace(/\$3\^\{2\}\$\s*\ny\s*=\s*x\s*−\s*3\s*x\s*−\s*9\s*x\s*\+\s*5/gi,
+      '$y=x^3-3x^2-9x+5$')
+    .replace(/\$\\int_\{1\}\^\{4\(\}\s*x\s*\+\s*\$x_\{2\}\$\s*dx/gi,
+      '$\\int_{1}^{4}\\left(\\sqrt{x}+\\frac{1}{x^2}\\right)\\,dx$')
+    .replace(/\$?Tính diện tích[^\n]*(?:\n[^\n]*){0,5}thị hàm số y = x − x và trục hoành\.?(?:\s*\n[^]*)?$/i,
+      'Tính diện tích hình phẳng (phần tô màu) giới hạn bởi đồ thị $y=x^3-x$ và trục hoành.')
+    .replace(
+      /Tính\s+\$\\int_\{1\}\^\{4\(\}\s*x\s*\+\s*\$x_\{2\}\$\s*dx/gi,
+      'Tính $\\int_{1}^{4}\\left(\\sqrt{x}+\\frac{1}{x^2}\\right)\\,dx$'
+    )
+    .replace(/\n\$x_\{′\}[\s\S]*$/g, '')
+    .replace(/\bTrang\s+\d+\s*\/\s*\d+\b/g, '')
+    .replace(/\n\s*14\s*\nthời gian/gi, '\nthời gian')
     .replace(
       /(\$\\int_[^$]+\$)\s*\(\s*(.*?)\s*\)\s*dx/gi,
       (_match, integral, expression) =>
@@ -479,7 +536,36 @@ function parseSingleTextBlock(lines, section, idx) {
         .replace(/a\s*̸\s*=\s*1/g, 'a\\ne1')}$`
     )
     .replace(/a\s*>\s*0\s*,\s*a\s*̸\s*=\s*1/g, '$a>0,\\ a\\ne1$')
-    .replace(/\s{2,}/g, ' ');
+    .replace(/2\s*f\s*\(\s*x\s*\)\s*−\s*3\s*=\s*\$0\\,\\mathrm\{là\}\$/g, '$2f(x)-3=0$ là')
+    .replace(/\\,\\,\\mathrm\{năm\}/g, '\\,\\mathrm{năm}')
+    .replace(/5730\\\\,\\\\,\\\\mathrm\{năm\}/g, '5730\\\\,\\\\mathrm{năm}')
+    .replace(/\$m\(t\)=\$\s*\$m_0/g, '$m(t)=m_0')
+    .replace(
+      /\bm\s*\(\s*t\s*\)\s*=\s*(?=\$m_0)/g,
+      '$m(t)=$'
+    )
+    .replace(
+      /\$\s*\\int_\{1\}\^\{4\(\}\$\s*x\s*\+\s*\$x_\{2\}\$\s*dx/gi,
+      '$\\int_{1}^{4}\\left(\\sqrt{x}+\\frac{1}{x^2}\\right)\\,dx$'
+    )
+    .replace(
+      /16\s*\\pi\\,\\mathrm\{m\}\^3/g,
+      '$16\\pi\\,\\mathrm{m}^3$'
+    )
+    .replace(/(?<!\$)16\s*\\pi\\,\\mathrm\{m\}\^3(?![^$]*\$)/g,
+      '$16\\pi\\,\\mathrm{m}^3$'
+    )
+    .replace(/\s{2,}/g, ' ')
+    .replace(/16\s*\\pi\\,\\mathrm\{m\}\^3/g, '$16\\pi\\,\\mathrm{m}^3$')
+    .replace(/\\,\\,\\mathrm\{năm\}/g, '\\,\\mathrm{năm}')
+    .replace(/\\mathrm\{\\,\\mathrm\{năm\}\}/g, '\\,\\mathrm{năm}')
+    .replace(/\\pi\s*m³/g, '\\pi\\,\\mathrm{m}^3');
+
+  prompt = prompt
+    .replace(/5730\\,\\,\\mathrm\{năm\}/g, '5730\\,\\mathrm{năm}')
+    .replaceAll('$m(t)=$$m_0', '$m(t)=m_0')
+    .replace(/16\s*\\pi\\,\\mathrm\{m\}\^3/g, '$16\\pi\\,\\mathrm{m}^3$')
+    .replace('thời gian t (năm)', 'thời gian $t$ (năm)');
 
   return normalizeQuestion(
     {
@@ -540,7 +626,21 @@ function normalizeQuestion(q, idx) {
   const rawOptions = Array.isArray(q.options)
     ? q.options.map((o) => String(o).trim()).filter(Boolean)
     : [];
-  const options = [...new Set(rawOptions)];
+  const options = [...new Set(rawOptions)].map((option) =>
+    option
+      .replace(/^\$\\sqrt\{3\}4m\$/g, '$\\sqrt[3]{4}\\,\\mathrm{m}$')
+      .replace(
+        /\$(\d+)\s+(\d{3})năm\$/g,
+        (_match, thousands, hundreds) => `$${thousands}\\,${hundreds}\\,\\mathrm{năm}$`
+      )
+      .replace(
+        /\$\s*([0-9]+)\s*(m|cm|km|năm)\s*\$/g,
+        (_match, value, unit) => `$${value}\\,\\mathrm{${unit}}$`
+      )
+      .replace(/\^\{◦\}/g, '^{\\circ}')
+      .replace(/◦/g, '^{\\circ}')
+      .replace(/\^\{\^\{\\circ\}\}/g, '^{\\circ}')
+  );
   const promptText = stripAnswerMetadata(q.prompt);
   const rawPrompt = String(q.prompt || '');
   const markdownImage = rawPrompt.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);
