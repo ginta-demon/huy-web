@@ -448,7 +448,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
                 id="ans-${escapeHtml(q.id)}"
                 name="${escapeHtml(q.id)}"
                 value="${escapeHtml(cur)}"
-                placeholder="Nhập kết quả (VD: 6,74 hoặc 262)"
+                placeholder="Nhập kết quả"
                 data-qid="${escapeHtml(q.id)}"
                 style="max-width:320px;"
               >

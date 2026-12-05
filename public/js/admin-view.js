@@ -357,8 +357,7 @@ function renderExamsTab(root, exams, onReload) {
       importedPageAssets.forEach((page) => {
         const pageWords = new Set(normalize(page.text).split(/\s+/).filter(Boolean));
         const score = promptWords.reduce((count, word) => count + (pageWords.has(word) ? 1 : 0), 0);
-        const found = (page.promptCrops || []).find((candidate) => candidate.number === questionNumber) ||
-          (page.questionCrops || []).find((candidate) => candidate.number === questionNumber);
+        const found = (page.questionCrops || []).find((candidate) => candidate.number === questionNumber);
         if (found && score > cropScore) {
           cropScore = score;
           crop = found;
@@ -367,7 +366,6 @@ function renderExamsTab(root, exams, onReload) {
       if (crop?.imageUrl) {
         return {
           ...question,
-          prompt: 'Xem nội dung câu hỏi trong hình bên dưới.',
           imageUrl: crop.imageUrl
         };
       }
@@ -417,8 +415,18 @@ function renderExamsTab(root, exams, onReload) {
       const isDocument = /\.(pdf|docx?)$/i.test(file.name);
       if (isDocument) {
         previewBox.style.display = 'flex';
-        previewBox.innerHTML = `<div class="alert alert-info">Đang trích xuất nội dung từ <strong>${escapeHtml(file.name)}</strong>...</div>`;
-        const documentData = await extractDocumentData(file);
+        previewBox.innerHTML = `
+          <div class="import-progress" role="status" aria-live="polite">
+            <span class="loading-spinner" aria-hidden="true"></span>
+            <div class="import-progress-content">
+              <strong>Đang tạo đề từ ${escapeHtml(file.name)}</strong>
+              <span id="import-progress-label">Đang đọc trang PDF...</span>
+            </div>
+          </div>`;
+        const documentData = await extractDocumentData(file, ({ pageNumber, totalPages }) => {
+          const label = document.getElementById('import-progress-label');
+          if (label) label.textContent = `Đang xử lý trang ${pageNumber}/${totalPages}`;
+        });
         rawTextEl.value = documentData.text;
         importedPageAssets = documentData.pages || [];
       } else {

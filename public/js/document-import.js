@@ -1,6 +1,90 @@
 const PDFJS_CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
 const MAMMOTH_CDN = 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.js';
 
+function renderOptionExpression(values, baseline) {
+  const denominator = values.filter((item) => item.y < baseline - 7);
+  const numerator = values.filter((item) => item.y >= baseline - 7);
+  const render = (items) => {
+    const sorted = [...items].sort((a, b) => a.x - b.x || b.y - a.y);
+    let output = '';
+    let pendingRoot = false;
+    for (const item of sorted) {
+      const text = item.text.trim();
+      if (!text) continue;
+      if (text === '√') {
+        pendingRoot = true;
+        continue;
+      }
+      if (item.y > baseline + 3 && item.height < 11) {
+        output += output ? `^{${text}}` : text;
+      } else if (pendingRoot) {
+        output += `\\sqrt{${text}}`;
+        pendingRoot = false;
+      } else {
+        output += text;
+      }
+    }
+    return output.replace(/−/g, '-');
+  };
+  const numeratorText = render(numerator);
+  const denominatorText = render(denominator);
+  if (!numeratorText) return '';
+  const expression = denominatorText
+    ? `\\frac{${numeratorText}}{${denominatorText}}`
+    : numeratorText;
+  return `$${expression}$`;
+}
+
+function extractPdfLines(textItems) {
+  const sorted = [...textItems].sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines = [];
+  for (const item of sorted) {
+    let line = lines.find((candidate) => Math.abs(candidate.y - item.y) <= 5);
+    if (!line) {
+      line = { y: item.y, items: [] };
+      lines.push(line);
+    }
+    line.items.push(item);
+    line.y = line.items.reduce((sum, entry) => sum + entry.y, 0) / line.items.length;
+  }
+
+  return lines.map((line) => {
+    const items = [...line.items].sort((a, b) => a.x - b.x || b.y - a.y);
+    const baseline = [...items]
+      .filter((item) => item.height >= 11)
+      .sort((a, b) => a.y - b.y)[0]?.y ?? line.y;
+    const tokens = [];
+
+    for (const item of items) {
+      const text = item.text.trim();
+      if (!text) continue;
+      const scriptDelta = item.y - baseline;
+      if (scriptDelta > 2.5 && item.height < 11 && tokens.length) {
+        const previous = tokens.pop();
+        previous.sup = `${previous.sup || ''}${text}`;
+        tokens.push(previous);
+      } else if (scriptDelta < -2.5 && item.height < 11 && tokens.length) {
+        const previous = tokens.pop();
+        previous.sub = `${previous.sub || ''}${text}`;
+        tokens.push(previous);
+      } else {
+        tokens.push({ text });
+      }
+    }
+
+    return {
+      y: baseline,
+      ids: items.map((item) => item.id),
+      text: tokens.map((token) => {
+        let value = token.text;
+        if (token.sub) value += `_{${token.sub}}`;
+        if (token.sup) value += `^{${token.sup}}`;
+        return token.sub || token.sup ? `$${value}$` : value;
+      }).join(' ')
+    };
+  });
+}
+
 function extractStructuredOptions(textItems) {
   const excluded = new Set();
   const blocks = new Map();
@@ -15,7 +99,9 @@ function extractStructuredOptions(textItems) {
 
   for (const [rowY, labels] of rows) {
     const ordered = [...labels].sort((a, b) => a.x - b.x);
-    if (ordered.map((item) => item.text.trim()).join('') !== 'A.B.C.D.') continue;
+    const labelRow = ordered.map((item) => item.text.trim()).join('');
+    if (!['A.B.C.D.', 'A.B.', 'C.D.'].includes(labelRow)) continue;
+    const hasLowerOptionRow = labelRow === 'A.B.' && rows.get(rowY - 23);
     const rowExcluded = new Set();
     const lines = ordered.map((label, index) => {
       const left = label.x - 3;
@@ -28,7 +114,10 @@ function extractStructuredOptions(textItems) {
           item.x >= left &&
           item.x < right &&
           item.x + (item.width || 0) <= right + 4 &&
-          Math.abs(item.y - label.y) <= 11 &&
+          Math.abs(item.y - label.y) <=
+            (item.text.trim() === '√' ? 20 : (item.height < 11 ? 15 : 11)) &&
+          (!hasLowerOptionRow || item.y >= label.y - 5) &&
+          (!hasLowerOptionRow || item.text.trim() !== '√' || item.y > label.y + 5) &&
           !/(?:Câu|Question|Lời giải|Bước|Chọn|Trang)\s*/i.test(item.text)
         )
         .sort((a, b) => b.y - a.y || a.x - b.x);
@@ -39,24 +128,16 @@ function extractStructuredOptions(textItems) {
       const bottom = values.filter((value) => value.y < label.y - 3);
       const middle = values.filter((value) => Math.abs(value.y - label.y) <= 3);
       const inline = middle.map((value) => value.text.trim()).join(' ');
-      if (top.length && bottom.length && Math.min(...top.map((item) => item.y - label.y)) >= 7 &&
+      if (!values.some((item) => item.text.trim() === '√') &&
+          top.length && bottom.length && Math.min(...top.map((item) => item.y - label.y)) >= 7 &&
           Math.min(...bottom.map((item) => label.y - item.y)) >= 7) {
         const numerator = top.map((value) => value.text.trim()).join('');
         const denominator = bottom.map((value) => value.text.trim()).join('');
         const suffix = inline ? ` ${inline}` : '';
         return `${label.text.trim()} $\\frac{${numerator}}{${denominator}}$${suffix}`;
       }
-      let expression = '';
-      [...values].sort((a, b) => a.x - b.x || b.y - a.y).forEach((value) => {
-        const script = value.text.trim();
-        if (!script) return;
-        if (value.y > label.y + 3 && expression) expression = `${expression}^{${script}}`;
-        else expression += `${expression ? ' ' : ''}${script}`;
-      });
-      const katexExpression = expression.includes('^{')
-        ? `$${expression.replace(/−/g, '-').replace(/\b(?:sin|cos|tan|log|ln)\b/g, '\\$&')}$`
-        : expression;
-      return `${label.text.trim()} ${katexExpression}`.trim();
+      const expression = renderOptionExpression(values, label.y);
+      return `${label.text.trim()} ${expression}`.trim();
     });
     if (lines.some((line) => line.length <= 3)) continue;
     rowExcluded.forEach((id) => excluded.add(id));
@@ -176,7 +257,14 @@ function findLargestGraphicComponent(canvas) {
         }
       }
     }
-    const score = pixels * (1 + Math.min(maxX - minX, 80)) * (1 + Math.min(maxY - minY, 80));
+    const score =
+      pixels *
+      (1 + Math.min(maxX - minX, 80)) *
+      (1 + Math.min(maxY - minY, 80)) *
+      (1 + minX / 12);
+    const componentWidth = maxX - minX + 1;
+    const componentHeight = maxY - minY + 1;
+    if (componentWidth > componentHeight * 6 || componentHeight < 10) continue;
     if (!best || score > best.score) {
       best = {
         score,
@@ -229,7 +317,7 @@ async function extractPdfText(file) {
   return text;
 }
 
-export async function extractPdfData(file) {
+export async function extractPdfData(file, onProgress = () => {}) {
   const pdfjs = await import(`${PDFJS_CDN}/build/pdf.mjs`);
   pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS_CDN}/build/pdf.worker.mjs`;
 
@@ -263,34 +351,36 @@ export async function extractPdfData(file) {
     }
 
     const structuredOptions = extractStructuredOptions(textItems);
-    const pageLines = [...rows.entries()]
-      .sort((a, b) => b[0] - a[0])
-      .flatMap(([rowY, items]) => {
-        items.sort((a, b) => a.x - b.x);
-        const line = items
+    const pageLines = extractPdfLines(textItems)
+      .sort((a, b) => b.y - a.y)
+      .flatMap(({ y, ids, text: lineText }) => {
+        const excludedCount = ids.filter((id) => structuredOptions.excluded.has(id)).length;
+        const items = textItems
+          .filter((item) => ids.includes(item.id))
+          .sort((a, b) => a.x - b.x);
+        const plainLine = items
           .filter((item) => !structuredOptions.excluded.has(item.id))
           .map((item) => item.text.trim())
           .filter(Boolean)
           .join('  ');
-        const optionBlock = structuredOptions.blocks.get(rowY);
-        return [...(line ? [line] : []), ...(optionBlock || [])];
+        const line = excludedCount ? plainLine : lineText;
+        const optionBlock = structuredOptions.blocks.get(Math.round(items[0]?.y || y));
+        return [...((line || plainLine) ? [line || plainLine] : []), ...(optionBlock || [])];
       });
 
     const pageText = pageLines.join('\n');
     let imageUrl = '';
     let questionCrops = [];
-    let promptCrops = [];
     try {
       const viewport = page.getViewport({ scale: 1 });
-      const maxWidth = 1100;
-      const scale = viewport.width > maxWidth ? maxWidth / viewport.width : 1;
+      const scale = Math.max(1.8, 2);
       const renderViewport = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(renderViewport.width);
       canvas.height = Math.ceil(renderViewport.height);
       const context = canvas.getContext('2d', { alpha: false });
       await page.render({ canvasContext: context, viewport: renderViewport }).promise;
-      imageUrl = canvas.toDataURL('image/jpeg', 0.42);
+      imageUrl = '';
 
       const markers = textItems
         .map((item) => {
@@ -314,10 +404,10 @@ export async function extractPdfData(file) {
         const bottomPdfY = solutionItem ? solutionItem.y + 8 : (nextMarker ? nextMarker.item.y - 18 : 0);
         const topPoint = viewport.convertToViewportPoint(marker.item.x, topPdfY);
         const bottomPoint = viewport.convertToViewportPoint(marker.item.x, bottomPdfY);
-        const left = Math.max(0, Math.round(Math.min(topPoint[0], bottomPoint[0]) - cropMargin));
-        const top = Math.max(0, Math.round(Math.min(topPoint[1], bottomPoint[1]) - cropMargin));
+        const left = Math.max(0, Math.round((Math.min(topPoint[0], bottomPoint[0]) - cropMargin) * scale));
+        const top = Math.max(0, Math.round((Math.min(topPoint[1], bottomPoint[1]) - cropMargin) * scale));
         const right = Math.min(canvas.width, Math.round(canvas.width - (cropMargin * scale)));
-        const bottom = Math.min(canvas.height, Math.round(Math.max(topPoint[1], bottomPoint[1]) + 18 * scale));
+        const bottom = Math.min(canvas.height, Math.round((Math.max(topPoint[1], bottomPoint[1]) + 18) * scale));
 
         const width = Math.max(1, right - left);
         const height = Math.max(1, bottom - top);
@@ -326,21 +416,16 @@ export async function extractPdfData(file) {
         const questionText = questionItems.map((item) => item.text).join(' ');
         const referencesVisual = /(?:hình\s+(?:bên|vẽ|dưới|sau)|như\s+hình|đồ\s*thị|đô\s*thị|phần\s+tô\s+màu|biểu\s+đồ|bảng\s+biến\s+thiên|sơ\s+đồ)/i.test(questionText);
         if (!referencesVisual) return null;
-        const imageData = context.getImageData(left, top, width, height);
-        const graphicBounds = findGraphicBounds(
-          imageData.data,
-          width,
-          height,
-          questionItems,
-          viewport,
-          scale,
-          { left, top }
+        const isTable = /bảng\s+(?:biến\s+thiên|sau|dưới)|bảng\s+như/i.test(questionText);
+        const cropLeft = Math.round(canvas.width * (isTable ? 0.24 : 0.72));
+        const cropTop = Math.max(0, top - Math.round(2 * scale));
+        const cropRight = canvas.width - Math.round(12 * scale);
+        const cropBottom = Math.min(
+          canvas.height - Math.round(60 * scale),
+          bottom - Math.round(8 * scale)
         );
-        if (!graphicBounds) return null;
-        const cropLeft = left + graphicBounds.left;
-        const cropTop = top + graphicBounds.top;
-        const cropWidth = graphicBounds.right - graphicBounds.left;
-        const cropHeight = graphicBounds.bottom - graphicBounds.top;
+        const cropWidth = cropRight - cropLeft;
+        const cropHeight = cropBottom - cropTop;
         if (cropWidth < 45 || cropHeight < 35) return null;
 
         const cropCanvas = document.createElement('canvas');
@@ -348,117 +433,20 @@ export async function extractPdfData(file) {
         cropCanvas.height = cropHeight;
         const cropContext = cropCanvas.getContext('2d', { alpha: false });
         cropContext.drawImage(canvas, cropLeft, cropTop, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
-        cropContext.fillStyle = '#fff';
-        for (const item of questionItems) {
-          const corners = [
-            viewport.convertToViewportPoint(item.x - 4, item.y - item.height - 5),
-            viewport.convertToViewportPoint(item.x + (item.width || 1) + 4, item.y + 7)
-          ];
-          const textLeft = Math.min(corners[0][0], corners[1][0]) * scale;
-          const textTop = Math.min(corners[0][1], corners[1][1]) * scale;
-          const textRight = Math.max(corners[0][0], corners[1][0]) * scale;
-          const textBottom = Math.max(corners[0][1], corners[1][1]) * scale;
-          cropContext.fillRect(
-            textLeft - cropLeft,
-            textTop - cropTop,
-            textRight - textLeft,
-            textBottom - textTop
-          );
-        }
-        const componentBounds = findLargestGraphicComponent(cropCanvas);
-        if (!componentBounds) return null;
-        const componentCanvas = document.createElement('canvas');
-        componentCanvas.width = componentBounds.right - componentBounds.left;
-        componentCanvas.height = componentBounds.bottom - componentBounds.top;
-        componentCanvas.getContext('2d', { alpha: false }).drawImage(
-          canvas,
-          cropLeft + componentBounds.left,
-          cropTop + componentBounds.top,
-          componentCanvas.width,
-          componentCanvas.height,
-          0,
-          0,
-          componentCanvas.width,
-          componentCanvas.height
-        );
-        if (componentCanvas.width < 70 || componentCanvas.height < 55) return null;
         return {
           number: marker.number,
           pageNumber,
-          imageUrl: componentCanvas.toDataURL('image/jpeg', 0.62),
-          width: componentCanvas.width,
-          height: componentCanvas.height
-        };
-      }).filter(Boolean);
-
-      promptCrops = markers.map((marker, index) => {
-        const nextMarker = markers[index + 1];
-        const optionItem = textItems
-          .filter((item) =>
-            item.y < marker.item.y &&
-            (!nextMarker || item.y > nextMarker.item.y) &&
-            /^A\.$/.test(item.text.trim())
-          )
-          .sort((a, b) => b.y - a.y)[0];
-        const solutionItem = textItems
-          .filter((item) =>
-            item.y < marker.item.y &&
-            (!nextMarker || item.y > nextMarker.item.y) &&
-            /^(?:Lời giải|Loi giai)\b/i.test(item.text)
-          )
-          .sort((a, b) => b.y - a.y)[0];
-        const promptBottomPdfY = optionItem?.y + 8 || solutionItem?.y + 8 ||
-          (nextMarker ? nextMarker.item.y + 8 : 0);
-        const promptItems = textItems.filter((item) =>
-          item.y <= marker.item.y + 12 &&
-          item.y >= promptBottomPdfY &&
-          (!nextMarker || item.y > nextMarker.item.y)
-        );
-        const promptText = promptItems.map((item) => item.text).join(' ');
-        const referencesVisual = /(?:hình|đồ\s*thị|biểu\s+đồ|bảng\s+biến\s+thiên|phần\s+tô\s+màu|đường\s+cong)/i.test(promptText);
-        const hasComplexMath = promptItems.some((item) =>
-          (item.height > 0 && item.height < 11 && /[\dA-Za-z]|[π∑∫√∞≤≥±≠]/.test(item.text)) ||
-          /[∫√∑≤≥π]/.test(item.text)
-        );
-        if (!referencesVisual && !hasComplexMath) return null;
-
-        const topPoint = viewport.convertToViewportPoint(marker.item.x, marker.item.y);
-        const bottomPoint = viewport.convertToViewportPoint(marker.item.x, promptBottomPdfY);
-        const cropLeft = Math.max(0, Math.round(Math.min(topPoint[0], bottomPoint[0]) - 8));
-        const cropTop = Math.max(0, Math.round(Math.min(topPoint[1], bottomPoint[1]) - 10));
-        const cropRight = canvas.width;
-        const cropBottom = Math.min(canvas.height, Math.round(Math.max(topPoint[1], bottomPoint[1]) - 5));
-        const cropWidth = cropRight - cropLeft;
-        const cropHeight = cropBottom - cropTop;
-        if (cropWidth < 180 || cropHeight < 15) return null;
-
-        const cropCanvas = document.createElement('canvas');
-        cropCanvas.width = cropWidth;
-        cropCanvas.height = cropHeight;
-        cropCanvas.getContext('2d', { alpha: false }).drawImage(
-          canvas,
-          cropLeft,
-          cropTop,
-          cropWidth,
-          cropHeight,
-          0,
-          0,
-          cropWidth,
-          cropHeight
-        );
-        return {
-          number: marker.number,
-          pageNumber,
-          imageUrl: cropCanvas.toDataURL('image/jpeg', 0.68),
-          width: cropWidth,
-          height: cropHeight
+          imageUrl: cropCanvas.toDataURL('image/png'),
+          width: cropCanvas.width,
+          height: cropCanvas.height
         };
       }).filter(Boolean);
     } catch {
       imageUrl = '';
     }
 
-    pages.push({ number: pageNumber, text: pageText, imageUrl, questionCrops, promptCrops });
+    pages.push({ number: pageNumber, text: pageText, imageUrl, questionCrops });
+    onProgress({ pageNumber, totalPages: pdf.numPages });
   }
 
   return {
@@ -519,11 +507,11 @@ async function extractDocxText(file) {
   return text;
 }
 
-export async function extractDocumentData(file) {
+export async function extractDocumentData(file, onProgress) {
   if (!file) throw new Error('Chưa chọn file tài liệu.');
   const name = file.name.toLowerCase();
   if (name.endsWith('.pdf')) {
-    const data = await extractPdfData(file);
+    const data = await extractPdfData(file, onProgress);
     if (!data.text.trim()) {
       throw new Error('PDF không chứa văn bản có thể đọc. Hãy dùng PDF có text hoặc chuyển trang thành ảnh sang đề TXT.');
     }

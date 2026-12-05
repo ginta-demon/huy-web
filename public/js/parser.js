@@ -407,6 +407,17 @@ function parseSingleTextBlock(lines, section, idx) {
     });
   }
 
+  if (/(?:hình|đồ\s*thị|biểu\s+đồ|bảng\s+biến\s+thiên)/i.test(prompt)) {
+    prompt = prompt
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:[xyO]|[−-]?\d+(?:[.,]\d+)?|\(\s*[−-]?\d+(?:[.,]\d+)?\s*;\s*[−-]?\d+(?:[.,]\d+)?\s*\))\s*$/i.test(line))
+      .map((line) => line
+        .replace(/\s+[xyO]\s*$/i, '')
+        .replace(/([?!.])\s+[−-]?\d+(?:[.,]\d+)?\s*$/, '$1'))
+      .join('\n')
+      .trim();
+  }
+
   return normalizeQuestion(
     {
       type,
