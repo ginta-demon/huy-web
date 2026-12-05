@@ -11,7 +11,7 @@ import {
   deleteSubmission,
   getUsageStats
 } from './store.js';
-import { parseQuizContent } from './parser.js';
+import { parseQuizContent, serializeQuestionsAsText } from './parser.js';
 import { gradeQuestion } from './student-view.js';
 import {
   escapeHtml,
@@ -242,13 +242,15 @@ async function renderAdminDashboard(container, admin) {
 // --- TAB 1: EXAMS & UPLOAD ---
 function renderExamsTab(root, exams, onReload) {
   let parsedQuestions = [];
+  let editingExamId = '';
+  let editingExamCreatedAt = '';
 
   root.innerHTML = `
     <div class="stack">
       <section class="card stack">
         <div class="row-between">
           <div>
-            <h2>Tải lên / Tạo đề bài mới</h2>
+            <h2 id="exam-editor-heading">Tải lên / Tạo đề bài mới</h2>
             <p class="muted">Hỗ trợ tải file <code>.txt</code>, <code>.json</code>, <code>.csv</code> hoặc dán trực tiếp nội dung câu hỏi.</p>
           </div>
           <button type="button" id="load-sample-btn" class="btn btn-sm">Nạp mẫu đề chuẩn</button>
@@ -300,7 +302,8 @@ function renderExamsTab(root, exams, onReload) {
 
           <div class="row">
             <button type="button" id="preview-parse-btn" class="btn">Xem trước câu hỏi</button>
-            <button type="submit" class="btn btn-primary">Lưu & Tạo link chia sẻ</button>
+            <button type="submit" id="save-exam-btn" class="btn btn-primary">Lưu & Tạo link chia sẻ</button>
+            <button type="button" id="cancel-edit-btn" class="btn" style="display:none;">Hủy sửa</button>
           </div>
         </form>
 
@@ -323,6 +326,25 @@ function renderExamsTab(root, exams, onReload) {
   const previewBox = document.getElementById('parse-preview-box');
   let lastFilename = '';
 
+  function resetExamEditor() {
+    editingExamId = '';
+    editingExamCreatedAt = '';
+    form.reset();
+    document.getElementById('new-exam-time').value = '15';
+    document.getElementById('new-exam-published').checked = true;
+    document.getElementById('new-exam-shuffle-q').checked = true;
+    document.getElementById('new-exam-shuffle-opt').checked = true;
+    lastFilename = '';
+    parsedQuestions = [];
+    previewBox.style.display = 'none';
+    previewBox.innerHTML = '';
+    document.getElementById('exam-editor-heading').textContent = 'Tải lên / Tạo đề bài mới';
+    document.getElementById('save-exam-btn').textContent = 'Lưu & Tạo link chia sẻ';
+    document.getElementById('cancel-edit-btn').style.display = 'none';
+  }
+
+  document.getElementById('cancel-edit-btn').addEventListener('click', resetExamEditor);
+
   document.getElementById('load-sample-btn').addEventListener('click', () => {
     rawTextEl.value = SAMPLE_QUIZ_TEXT;
     lastFilename = 'sample.txt';
@@ -336,7 +358,13 @@ function renderExamsTab(root, exams, onReload) {
     const file = e.target.files?.[0];
     if (!file) return;
     lastFilename = file.name;
-    rawTextEl.value = await file.text();
+    try {
+      rawTextEl.value = await file.text();
+    } catch (err) {
+      previewBox.style.display = 'flex';
+      previewBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(`Không thể đọc file: ${err.message || 'Lỗi không xác định.'}`)}</div>`;
+      return;
+    }
     if (!document.getElementById('new-exam-title').value) {
       document.getElementById('new-exam-title').value = file.name.replace(/\.[^.]+$/, '');
     }
@@ -405,17 +433,24 @@ function renderExamsTab(root, exams, onReload) {
     }
     if (!previewParse() || !parsedQuestions.length) return;
 
-    const saved = await saveExam({
-      title: document.getElementById('new-exam-title').value,
-      description: document.getElementById('new-exam-desc').value,
-      timeLimitMinutes: Number(document.getElementById('new-exam-time').value) || 0,
-      isPublished: document.getElementById('new-exam-published').checked,
-      shuffleQuestions: document.getElementById('new-exam-shuffle-q').checked,
-      shuffleOptions: document.getElementById('new-exam-shuffle-opt').checked,
-      questions: parsedQuestions
-    });
-    showToast(`Đã lưu đề "${saved.title}"!`);
-    await onReload();
+    try {
+      const saved = await saveExam({
+        id: editingExamId || undefined,
+        createdAt: editingExamCreatedAt || undefined,
+        title: document.getElementById('new-exam-title').value,
+        description: document.getElementById('new-exam-desc').value,
+        timeLimitMinutes: Number(document.getElementById('new-exam-time').value) || 0,
+        isPublished: document.getElementById('new-exam-published').checked,
+        shuffleQuestions: document.getElementById('new-exam-shuffle-q').checked,
+        shuffleOptions: document.getElementById('new-exam-shuffle-opt').checked,
+        questions: parsedQuestions
+      });
+      showToast(`Đã lưu đề "${saved.title}"!`);
+      await onReload();
+    } catch (err) {
+      previewBox.style.display = 'flex';
+      previewBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(`Không thể lưu đề: ${err.message || 'Lỗi không xác định.'}`)}</div>`;
+    }
   });
 
   const listEl = document.getElementById('admin-exams-list');
@@ -445,6 +480,7 @@ function renderExamsTab(root, exams, onReload) {
           <div class="row">
             <button type="button" class="btn btn-sm btn-primary" data-copy-url="${escapeHtml(shareUrl)}">📋 Copy link cho học sinh</button>
             <a href="?exam=${encodeURIComponent(ex.id)}" target="_blank" class="btn btn-sm">Mở thử đề</a>
+            <button type="button" class="btn btn-sm" data-edit-exam="${escapeHtml(ex.id)}">Sửa đề</button>
             <button type="button" class="btn btn-sm" data-toggle-pub="${escapeHtml(ex.id)}">${ex.isPublished ? 'Ẩn đề' : 'Mở công khai'}</button>
             <button type="button" class="btn btn-sm" data-toggle-shuffle="${escapeHtml(ex.id)}">${ex.shuffleQuestions !== false ? 'Tắt trộn câu' : 'Bật trộn câu'}</button>
             <button type="button" class="btn btn-sm btn-danger" data-del-exam="${escapeHtml(ex.id)}">Xóa</button>
@@ -461,13 +497,42 @@ function renderExamsTab(root, exams, onReload) {
     });
   });
 
+  listEl.querySelectorAll('[data-edit-exam]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ex = exams.find((x) => x.id === btn.dataset.editExam);
+      if (!ex) return;
+
+      editingExamId = ex.id;
+      editingExamCreatedAt = ex.createdAt || '';
+      document.getElementById('new-exam-title').value = ex.title || '';
+      document.getElementById('new-exam-desc').value = ex.description || '';
+      document.getElementById('new-exam-time').value = String(ex.timeLimitMinutes || 0);
+      document.getElementById('new-exam-published').checked = ex.isPublished !== false;
+      document.getElementById('new-exam-shuffle-q').checked = ex.shuffleQuestions !== false;
+      document.getElementById('new-exam-shuffle-opt').checked = ex.shuffleOptions !== false;
+      document.getElementById('quiz-file-input').value = '';
+      rawTextEl.value = serializeQuestionsAsText(ex.questions || []);
+      lastFilename = 'exam-edit.txt';
+      document.getElementById('exam-editor-heading').textContent = 'Sửa đề bài';
+      document.getElementById('save-exam-btn').textContent = 'Lưu thay đổi';
+      document.getElementById('cancel-edit-btn').style.display = 'inline-flex';
+      previewParse();
+      form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
   listEl.querySelectorAll('[data-toggle-pub]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const ex = exams.find((x) => x.id === btn.dataset.togglePub);
       if (!ex) return;
-      await saveExam({ ...ex, isPublished: !ex.isPublished });
-      showToast(ex.isPublished ? 'Đã ẩn đề bài.' : 'Đã mở công khai đề bài.');
-      await onReload();
+      const nextPublished = ex.isPublished !== true;
+      try {
+        await saveExam({ ...ex, isPublished: nextPublished });
+        showToast(nextPublished ? 'Đã mở công khai đề bài.' : 'Đã ẩn đề bài.');
+        await onReload();
+      } catch (err) {
+        showToast(`Không thể đổi trạng thái đề: ${err.message || 'Lỗi không xác định.'}`);
+      }
     });
   });
 
@@ -476,18 +541,26 @@ function renderExamsTab(root, exams, onReload) {
       const ex = exams.find((x) => x.id === btn.dataset.toggleShuffle);
       if (!ex) return;
       const next = ex.shuffleQuestions === false;
-      await saveExam({ ...ex, shuffleQuestions: next });
-      showToast(next ? 'Đã bật xáo trộn thứ tự câu hỏi.' : 'Đã tắt xáo trộn thứ tự câu hỏi.');
-      await onReload();
+      try {
+        await saveExam({ ...ex, shuffleQuestions: next });
+        showToast(next ? 'Đã bật xáo trộn thứ tự câu hỏi.' : 'Đã tắt xáo trộn thứ tự câu hỏi.');
+        await onReload();
+      } catch (err) {
+        showToast(`Không thể đổi tùy chọn trộn câu: ${err.message || 'Lỗi không xác định.'}`);
+      }
     });
   });
 
   listEl.querySelectorAll('[data-del-exam]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('Xóa đề bài này?')) return;
-      await deleteExam(btn.dataset.delExam);
-      showToast('Đã xóa đề bài.');
-      await onReload();
+      try {
+        await deleteExam(btn.dataset.delExam);
+        showToast('Đã xóa đề bài.');
+        await onReload();
+      } catch (err) {
+        showToast(`Không thể xóa đề: ${err.message || 'Lỗi không xác định.'}`);
+      }
     });
   });
 }
