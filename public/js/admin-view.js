@@ -339,7 +339,6 @@ function renderExamsTab(root, exams, onReload) {
 
   function attachImportedPages(questions) {
     if (!importedPageAssets.length) return { questions, pageAssets: [] };
-    const usedPages = new Map();
     const normalize = (value) => String(value || '')
       .toLowerCase()
       .normalize('NFD')
@@ -352,41 +351,29 @@ function renderExamsTab(root, exams, onReload) {
         String(question.prompt || '').match(/Câu\s*(\d+)/i) ||
         String(question.id || '').match(/q(\d+)/i);
       const questionNumber = numberMatch ? Number(numberMatch[1]) : questionIndex + 1;
+      const promptWords = normalize(question.prompt).split(/\s+/).filter((word) => word.length > 3);
       let crop = null;
+      let cropScore = -1;
       importedPageAssets.forEach((page) => {
+        const pageWords = new Set(normalize(page.text).split(/\s+/).filter(Boolean));
+        const score = promptWords.reduce((count, word) => count + (pageWords.has(word) ? 1 : 0), 0);
         const found = (page.questionCrops || []).find((candidate) => candidate.number === questionNumber);
-        if (found) crop = found;
+        if (found && score > cropScore) {
+          cropScore = score;
+          crop = found;
+        }
       });
       if (crop?.imageUrl) {
-        usedPages.set(crop.pageNumber, { number: crop.pageNumber, imageUrl: crop.imageUrl });
         return {
           ...question,
-          pageNumber: crop.pageNumber,
           imageUrl: crop.imageUrl
         };
       }
 
-      const prompt = normalize(question.prompt).split(/\s+/).filter(Boolean);
-      let bestPage = null;
-      let bestScore = 0;
-      importedPageAssets.forEach((page) => {
-        const pageWords = new Set(normalize(page.text).split(/\s+/).filter(Boolean));
-        const score = prompt.reduce((count, word) => count + (word.length > 2 && pageWords.has(word) ? 1 : 0), 0);
-        if (score > bestScore) {
-          bestScore = score;
-          bestPage = page;
-        }
-      });
-      if (!bestPage && importedPageAssets.length) bestPage = importedPageAssets[0];
-      if (bestPage?.number) usedPages.set(bestPage.number, bestPage);
-      return bestPage?.number ? { ...question, pageNumber: bestPage.number } : question;
+      return question;
     });
 
-    const pageAssets = [...usedPages.values()].filter((page) => page.imageUrl).map((page) => ({
-      number: page.number,
-      imageUrl: page.imageUrl
-    }));
-    return { questions: attached, pageAssets };
+    return { questions: attached, pageAssets: [] };
   }
 
   function resetExamEditor() {

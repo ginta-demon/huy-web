@@ -1,6 +1,191 @@
 const PDFJS_CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
 const MAMMOTH_CDN = 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.js';
 
+function extractStructuredOptions(textItems) {
+  const excluded = new Set();
+  const blocks = new Map();
+  const rows = new Map();
+
+  for (const item of textItems) {
+    if (!/^[A-D]\.$/.test(item.text.trim())) continue;
+    const rowY = Math.round(item.y);
+    if (!rows.has(rowY)) rows.set(rowY, []);
+    rows.get(rowY).push(item);
+  }
+
+  for (const [rowY, labels] of rows) {
+    const ordered = [...labels].sort((a, b) => a.x - b.x);
+    if (ordered.map((item) => item.text.trim()).join('') !== 'A.B.C.D.') continue;
+    const rowExcluded = new Set();
+    const lines = ordered.map((label, index) => {
+      const left = label.x - 3;
+      const right = ordered[index + 1] ? ordered[index + 1].x - 3 : label.x + 105;
+      const values = textItems
+        .filter((item) =>
+          item.id !== label.id &&
+          item.text.trim() &&
+          !/^[A-D]\.$/.test(item.text.trim()) &&
+          item.x >= left &&
+          item.x < right &&
+          item.x + (item.width || 0) <= right + 4 &&
+          Math.abs(item.y - label.y) <= 11 &&
+          !/(?:Câu|Question|Lời giải|Bước|Chọn|Trang)\s*/i.test(item.text)
+        )
+        .sort((a, b) => b.y - a.y || a.x - b.x);
+      values.forEach((value) => rowExcluded.add(value.id));
+      rowExcluded.add(label.id);
+
+      const top = values.filter((value) => value.y > label.y + 3);
+      const bottom = values.filter((value) => value.y < label.y - 3);
+      if (top.length && bottom.length) {
+        const numerator = top.map((value) => value.text.trim()).join('');
+        const denominator = bottom.map((value) => value.text.trim()).join('');
+        return `${label.text.trim()} $\\frac{${numerator}}{${denominator}}$`;
+      }
+      const middle = values.filter((value) => Math.abs(value.y - label.y) <= 3);
+      const inline = middle.map((value) => value.text.trim()).join(' ');
+      return `${label.text.trim()} ${inline || values.map((value) => value.text.trim()).join(' ')}`.trim();
+    });
+    if (lines.some((line) => line.length <= 3)) continue;
+    rowExcluded.forEach((id) => excluded.add(id));
+    blocks.set(rowY, lines);
+  }
+  return { excluded, blocks };
+}
+
+function groupQuestionItems(textItems, marker, nextMarker, bottomPdfY) {
+  return textItems.filter((item) =>
+    item.y <= marker.item.y + 2 &&
+    item.y >= bottomPdfY &&
+    (!nextMarker || item.y > nextMarker.item.y)
+  );
+}
+
+function findGraphicBounds(imageData, width, height, questionItems, viewport, scale, offset) {
+  const textRects = questionItems.map((item) => {
+    const corners = [
+      viewport.convertToViewportPoint(item.x - 2, item.y - item.height - 2),
+      viewport.convertToViewportPoint(item.x + (item.width || 1) + 2, item.y + 4)
+    ];
+    return {
+      left: Math.min(corners[0][0], corners[1][0]) * scale,
+      right: Math.max(corners[0][0], corners[1][0]) * scale,
+      top: Math.min(corners[0][1], corners[1][1]) * scale,
+      bottom: Math.max(corners[0][1], corners[1][1]) * scale
+    };
+  });
+
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  let inkPixels = 0;
+  const stride = 2;
+  for (let y = 0; y < height; y += stride) {
+    for (let x = 0; x < width; x += stride) {
+      const offset = (y * width + x) * 4;
+      const red = imageData[offset];
+      const green = imageData[offset + 1];
+      const blue = imageData[offset + 2];
+      if (red > 225 && green > 225 && blue > 225) continue;
+      const pageX = x + offset.left;
+      const pageY = y + offset.top;
+      const inText = textRects.some((textRect) =>
+        pageX >= textRect.left && pageX <= textRect.right &&
+        pageY >= textRect.top && pageY <= textRect.bottom
+      );
+      if (inText) continue;
+      inkPixels++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  if (inkPixels < 80 || maxX < minX || maxY < minY) return null;
+  const padding = 12;
+  return {
+    left: Math.max(0, minX - padding),
+    top: Math.max(0, minY - padding),
+    right: Math.min(width, maxX + padding),
+    bottom: Math.min(height, maxY + padding)
+  };
+}
+
+function findLargestGraphicComponent(canvas) {
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  const step = 2;
+  const columns = Math.ceil(canvas.width / step);
+  const rows = Math.ceil(canvas.height / step);
+  const occupied = new Uint8Array(columns * rows);
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const x = column * step;
+      const y = row * step;
+      const offset = (y * canvas.width + x) * 4;
+      if (data[offset] < 210 || data[offset + 1] < 210 || data[offset + 2] < 210) {
+        occupied[row * columns + column] = 1;
+      }
+    }
+  }
+
+  const visited = new Uint8Array(occupied.length);
+  let best = null;
+  for (let start = 0; start < occupied.length; start++) {
+    if (!occupied[start] || visited[start]) continue;
+    const queue = [start];
+    visited[start] = 1;
+    let cursor = 0;
+    let pixels = 0;
+    let minX = columns;
+    let minY = rows;
+    let maxX = 0;
+    let maxY = 0;
+    while (cursor < queue.length) {
+      const index = queue[cursor++];
+      const x = index % columns;
+      const y = Math.floor(index / columns);
+      pixels++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= columns || ny >= rows) continue;
+          const next = ny * columns + nx;
+          if (!occupied[next] || visited[next]) continue;
+          visited[next] = 1;
+          queue.push(next);
+        }
+      }
+    }
+    const score = pixels * (1 + Math.min(maxX - minX, 80)) * (1 + Math.min(maxY - minY, 80));
+    if (!best || score > best.score) {
+      best = {
+        score,
+        pixels,
+        left: minX * step,
+        top: minY * step,
+        right: Math.min(canvas.width, (maxX + 1) * step),
+        bottom: Math.min(canvas.height, (maxY + 1) * step)
+      };
+    }
+  }
+  if (!best || best.pixels < 20) return null;
+  const padding = 18;
+  return {
+    left: Math.max(0, best.left - padding),
+    top: Math.max(0, best.top - padding),
+    right: Math.min(canvas.width, best.right + padding),
+    bottom: Math.min(canvas.height, best.bottom + padding)
+  };
+}
+
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const existing = document.querySelector(`script[src="${src}"]`);
@@ -46,32 +231,38 @@ export async function extractPdfData(file) {
     const rows = new Map();
     const textItems = [];
 
-    for (const item of content.items) {
+    for (const [itemIndex, item] of content.items.entries()) {
       if (!item.str) continue;
       const y = Math.round(item.transform[5]);
       if (!rows.has(y)) rows.set(y, []);
       rows.get(y).push({
+        id: itemIndex,
         x: item.transform[4],
         text: item.str
       });
       textItems.push({
+        id: itemIndex,
         x: item.transform[4],
         y: item.transform[5],
         text: item.str,
+        width: item.width || 0,
         height: Math.abs(item.height || item.transform[3] || 12)
       });
     }
 
+    const structuredOptions = extractStructuredOptions(textItems);
     const pageLines = [...rows.entries()]
       .sort((a, b) => b[0] - a[0])
-      .map(([, items]) => {
+      .flatMap(([rowY, items]) => {
         items.sort((a, b) => a.x - b.x);
-        return items
+        const line = items
+          .filter((item) => !structuredOptions.excluded.has(item.id))
           .map((item) => item.text.trim())
           .filter(Boolean)
           .join('  ');
-      })
-      .filter(Boolean);
+        const optionBlock = structuredOptions.blocks.get(rowY);
+        return [...(line ? [line] : []), ...(optionBlock || [])];
+      });
 
     const pageText = pageLines.join('\n');
     let imageUrl = '';
@@ -118,16 +309,72 @@ export async function extractPdfData(file) {
         const width = Math.max(1, right - left);
         const height = Math.max(1, bottom - top);
         if (height < 25 || width < 100) return null;
+        const questionItems = groupQuestionItems(textItems, marker, nextMarker, bottomPdfY);
+        const questionText = questionItems.map((item) => item.text).join(' ');
+        const referencesVisual = /(?:hình\s+(?:bên|vẽ|dưới|sau)|như\s+hình|đồ\s*thị|đô\s*thị|phần\s+tô\s+màu|biểu\s+đồ|bảng\s+biến\s+thiên|sơ\s+đồ)/i.test(questionText);
+        if (!referencesVisual) return null;
+        const imageData = context.getImageData(left, top, width, height);
+        const graphicBounds = findGraphicBounds(
+          imageData.data,
+          width,
+          height,
+          questionItems,
+          viewport,
+          scale,
+          { left, top }
+        );
+        if (!graphicBounds) return null;
+        const cropLeft = left + graphicBounds.left;
+        const cropTop = top + graphicBounds.top;
+        const cropWidth = graphicBounds.right - graphicBounds.left;
+        const cropHeight = graphicBounds.bottom - graphicBounds.top;
+        if (cropWidth < 45 || cropHeight < 35) return null;
 
         const cropCanvas = document.createElement('canvas');
-        cropCanvas.width = width;
-        cropCanvas.height = height;
+        cropCanvas.width = cropWidth;
+        cropCanvas.height = cropHeight;
         const cropContext = cropCanvas.getContext('2d', { alpha: false });
-        cropContext.drawImage(canvas, left, top, width, height, 0, 0, width, height);
+        cropContext.drawImage(canvas, cropLeft, cropTop, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+        cropContext.fillStyle = '#fff';
+        for (const item of questionItems) {
+          const corners = [
+            viewport.convertToViewportPoint(item.x - 4, item.y - item.height - 5),
+            viewport.convertToViewportPoint(item.x + (item.width || 1) + 4, item.y + 7)
+          ];
+          const textLeft = Math.min(corners[0][0], corners[1][0]) * scale;
+          const textTop = Math.min(corners[0][1], corners[1][1]) * scale;
+          const textRight = Math.max(corners[0][0], corners[1][0]) * scale;
+          const textBottom = Math.max(corners[0][1], corners[1][1]) * scale;
+          cropContext.fillRect(
+            textLeft - cropLeft,
+            textTop - cropTop,
+            textRight - textLeft,
+            textBottom - textTop
+          );
+        }
+        const componentBounds = findLargestGraphicComponent(cropCanvas);
+        if (!componentBounds) return null;
+        const componentCanvas = document.createElement('canvas');
+        componentCanvas.width = componentBounds.right - componentBounds.left;
+        componentCanvas.height = componentBounds.bottom - componentBounds.top;
+        componentCanvas.getContext('2d', { alpha: false }).drawImage(
+          canvas,
+          cropLeft + componentBounds.left,
+          cropTop + componentBounds.top,
+          componentCanvas.width,
+          componentCanvas.height,
+          0,
+          0,
+          componentCanvas.width,
+          componentCanvas.height
+        );
+        if (componentCanvas.width < 70 || componentCanvas.height < 55) return null;
         return {
           number: marker.number,
           pageNumber,
-          imageUrl: cropCanvas.toDataURL('image/jpeg', 0.62)
+          imageUrl: componentCanvas.toDataURL('image/jpeg', 0.62),
+          width: componentCanvas.width,
+          height: componentCanvas.height
         };
       }).filter(Boolean);
     } catch {
