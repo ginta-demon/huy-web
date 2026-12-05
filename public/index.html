@@ -1,40 +1,99 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>HuyQuiz — Thi Trắc Nghiệm & Chấm Bài Trực Tuyến</title>
-  <meta name="description" content="Website tạo đề thi trắc nghiệm 4 dạng câu hỏi, hỗ trợ công thức Toán KaTeX, chia sẻ link và chấm điểm tối ưu chi phí.">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
-  <link rel="stylesheet" href="css/styles.css">
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" crossorigin="anonymous"></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ Thống Thi Trắc Nghiệm & Tự Luận Trực Tuyến</title>
+
+  <!-- Font chữ chuẩn tiếng Việt & Toán học -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- 1. KaTeX: Hiển thị công thức Toán học LaTeX sắc nét -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+
+  <!-- 2. JSZip: Giải nén cấu trúc XML (OMML) & Media của file Word / Google Docs (.docx) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+
+  <!-- 3. PDF.js: Đọc văn bản, tọa độ ký tự và render trang PDF ra Canvas -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+  </script>
+
+  <!-- Stylesheet chính của dự án -->
+  <link rel="stylesheet" href="./css/styles.css" />
+
+  <!-- CSS bổ trợ hiển thị Bảng số liệu Toán học, Đồ thị minh họa & Toast -->
+  <style>
+    .math-table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 0.75rem 0;
+      font-size: 0.94rem;
+      background: #ffffff;
+    }
+    .math-table th,
+    .math-table td {
+      border: 1px solid #cbd5e1;
+      padding: 0.45rem 0.7rem;
+      text-align: center;
+    }
+    .math-table th {
+      background-color: #f8fafc;
+      font-weight: 600;
+      color: #1e293b;
+    }
+    .question-figure {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      margin: 0.85rem 0;
+      padding: 0.65rem;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+    }
+    .question-figure img {
+      max-width: 100%;
+      max-height: 320px;
+      height: auto;
+      border-radius: 6px;
+      background: #ffffff;
+      padding: 4px;
+      object-fit: contain;
+    }
+    .katex-display {
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 0.25rem 0;
+    }
+  </style>
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-inner">
-      <a href="?" class="brand">
-        <span class="brand-badge" aria-hidden="true">Q</span>
-        <span>HuyQuiz</span>
+  <header class="topbar" style="background:#ffffff; border-bottom:1px solid #e2e8f0; position:sticky; top:0; z-index:40;">
+    <div class="container row-between" style="max-width:1180px; margin:0 auto; padding:0.75rem 1rem; display:flex; align-items:center; justify-content:space-between; gap:1rem;">
+      <a href="#student" style="text-decoration:none; color:#0f172a; font-weight:800; font-size:1.15rem; display:flex; align-items:center; gap:0.5rem;">
+        <span style="background:#2563eb; color:#fff; padding:0.25rem 0.55rem; border-radius:8px; font-size:0.95rem;">MATH</span>
+        <span>Cổng Luyện Thi Trực Tuyến</span>
       </a>
-      <nav class="header-actions" aria-label="Điều hướng chính">
-        <span id="app-version-pill" class="mode-pill" title="Phiên bản ứng dụng">v1.1.10</span>
-        <span id="backend-mode-pill" class="mode-pill">Đang kết nối...</span>
-        <a href="?" id="nav-student" class="btn btn-sm btn-primary">Học sinh làm bài</a>
-        <a href="?mode=admin" id="nav-admin" class="btn btn-sm">Quản trị (Admin)</a>
+      <nav style="display:flex; gap:0.5rem;">
+        <a href="#student" id="nav-student" class="btn btn-outline">🎓 Học sinh làm bài</a>
+        <a href="#admin" id="nav-admin" class="btn btn-outline">⚙️ Quản trị đề thi</a>
       </nav>
     </div>
   </header>
 
-  <main id="app-main" class="main-container">
-    <div class="card"><p class="muted">Đang khởi tạo ứng dụng...</p></div>
-  </main>
+  <main id="app" class="container" style="max-width:1180px; margin:1.5rem auto; padding:0 1rem;"></main>
 
-  <footer class="site-footer">
-    • HuyQuiz •
-  </footer>
+  <div id="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="./js/app.js"></script>
 </body>
 </html>

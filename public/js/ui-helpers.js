@@ -1,5 +1,9 @@
+/**
+ * Escape HTML tiêu chuẩn chống XSS và tránh việc trình duyệt nuốt biểu thức chứa dấu <, > (VD: $x < 3$ và $x > 1$)
+ */
 export function escapeHtml(str) {
-  return String(str ?? '')
+  if (str === null || str === undefined) return '';
+  return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -7,406 +11,263 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-const MATH_UNICODE_MAP = [
-  ['−', '\\\\-'],
-  ['∞', '\\infty'],
-  ['≠', '\\neq'],
-  ['≤', '\\le'],
-  ['≥', '\\ge'],
-  ['±', '\\pm'],
-  ['≈', '\\approx'],
-  ['×', '\\times'],
-  ['÷', '\\div'],
-  ['π', '\\pi'],
-  ['α', '\\alpha'],
-  ['β', '\\beta'],
-  ['γ', '\\gamma'],
-  ['δ', '\\delta'],
-  ['θ', '\\theta'],
-  ['ω', '\\omega'],
-  ['Δ', '\\Delta'],
-  ['Ω', '\\Omega'],
-  ['∈', '\\in'],
-  ['∉', '\\notin'],
-  ['⊂', '\\subset'],
-  ['∪', '\\cup'],
-  ['∩', '\\cap'],
-  ['∀', '\\forall'],
-  ['∃', '\\exists'],
-  ['ℝ', '\\mathbb{R}'],
-  ['ℕ', '\\mathbb{N}'],
-  ['ℤ', '\\mathbb{Z}'],
-  ['⊥', '\\perp'],
-  ['→', '\\to'],
-  ['⇒', '\\Rightarrow'],
-  ['⇔', '\\Leftrightarrow'],
-  ['∫', '\\int'],
-  ['∑', '\\sum'],
-  ['√', '\\sqrt']
-];
+/**
+ * Hiển thị nội dung câu hỏi có hỗ trợ xuống dòng VÀ giữ nguyên bảng số liệu <table class="math-table">...</table>
+ * (được tạo từ bộ đọc .docx) nhưng vẫn escape an toàn mọi dấu <, > của bất phương trình Toán học.
+ */
+export function formatRichQuestionHtml(rawText) {
+  if (!rawText) return '';
 
-export function normalizeMathText(input) {
-  let text = String(input || '')
-    .replace(/\u00a0/g, ' ')
-    .replace(/\r/g, '')
-    .replace(/\u2212/g, '−');
-
-  return text.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g).map((part) => {
-    if (!part.startsWith('$')) {
-      return MATH_UNICODE_MAP.reduce(
-        (value, [symbol, command]) =>
-          value.replaceAll(symbol, symbol === '√' ? '$\\sqrt{}$' : `$${command}$`),
-        part
-      );
-    }
-
-    const display = part.startsWith('$$');
-    const inner = display ? part.slice(2, -2) : part.slice(1, -1);
-    if (!display && /[À-ỹ]/.test(inner) && !inner.includes('\\text{')) return inner;
-    const normalized = MATH_UNICODE_MAP.reduce(
-      (value, [symbol, command]) => value.replaceAll(symbol, ` ${command} `),
-      inner
-    )
-      .replace(/\\sqrt(?!\s*(?:\{|\[|[A-Za-z0-9\\]))/g, '\\sqrt{}')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-    return display ? `$$${normalized}$$` : `$${normalized}$`;
-  }).join('');
-}
-
-export function formatQuestionHtml(rawText) {
-  const tables = [];
-  let value = String(rawText || '').replace(
-    /<table\b[^>]*class=["'][^"']*\bmath-table\b[^"']*["'][^>]*>[\s\S]*?<\/table>/gi,
-    (table) => {
-      const token = `@@MATH_TABLE_${tables.length}@@`;
-      const template = document.createElement('template');
-      template.innerHTML = table;
-      const safeTable = template.content.querySelector('table');
-      safeTable.querySelectorAll('*').forEach((node) => {
-        [...node.attributes].forEach((attribute) => {
-          if (!['class', 'colspan', 'rowspan'].includes(attribute.name)) {
-            node.removeAttribute(attribute.name);
-          }
-        });
-        if (!['TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR'].includes(node.tagName)) {
-          node.remove();
-        }
-      });
-      tables.push(safeTable.outerHTML);
+  const preservedTables = [];
+  let text = String(rawText).replace(
+    /<table\s+class=["']math-table["']>[\s\S]*?<\/table>/gi,
+    (tblHtml) => {
+      const token = `@@SAFE_MATH_TABLE_${preservedTables.length}@@`;
+      preservedTables.push(tblHtml);
       return token;
     }
   );
-  value = escapeHtml(value).replace(/\n/g, '<br>');
-  tables.forEach((table, index) => {
-    value = value.replace(`@@MATH_TABLE_${index}@@`, table);
+
+  text = escapeHtml(text).replace(/\n/g, '<br>');
+
+  preservedTables.forEach((tblHtml, idx) => {
+    text = text.replace(`@@SAFE_MATH_TABLE_${idx}@@`, tblHtml);
   });
-  return value;
+
+  return text;
 }
 
-export const formatRichQuestionHtml = formatQuestionHtml;
+/**
+ * Chuẩn hóa văn bản Toán học:
+ * 1. Đổi ký tự Toán học Unicode rời rạc sang lệnh LaTeX chuẩn.
+ * 2. Gỡ bỏ cặp $...$ bọc nhầm lên cụm từ tiếng Việt có dấu (tránh lỗi dính chữ nghiêng mất khoảng trắng).
+ */
+export function normalizeMathText(input) {
+  if (!input) return '';
+  const text = String(input)
+    .replace(/\u2212/g, '-') // Dấu trừ Unicode -> '-'
+    .replace(/\u00A0/g, ' ') // Non-breaking space -> space chuẩn
+    .replace(/\r\n/g, '\n');
 
-export function renderMathSafe(container) {
-  renderMath(container);
+  const unicodeLatexPairs = [
+    [/\u221E/g, '\\infty'],
+    [/\u2260/g, '\\neq'],
+    [/\u2264/g, '\\le'],
+    [/\u2265/g, '\\ge'],
+    [/\u00B1/g, '\\pm'],
+    [/\u2248/g, '\\approx'],
+    [/\u00D7/g, '\\times'],
+    [/\u00F7/g, '\\div'],
+    [/\u03C0/g, '\\pi'],
+    [/\u03B1/g, '\\alpha'],
+    [/\u03B2/g, '\\beta'],
+    [/\u03C6/g, '\\varphi'],
+    [/\u0394/g, '\\Delta'],
+    [/\u2208/g, '\\in'],
+    [/\u2209/g, '\\notin'],
+    [/\u2282/g, '\\subset'],
+    [/\u222A/g, '\\cup'],
+    [/\u2229/g, '\\cap'],
+    [/\u2200/g, '\\forall'],
+    [/\u211D/g, '\\mathbb{R}'],
+    [/\u2115/g, '\\mathbb{N}'],
+    [/\u2124/g, '\\mathbb{Z}'],
+    [/\u22A5/g, '\\perp'],
+    [/\u2192/g, '\\to'],
+    [/\u21D2/g, '\\Rightarrow'],
+    [/\u21D4/g, '\\Leftrightarrow']
+  ];
+
+  // Từ tiếng Việt có dấu đặc trưng
+  const vietnameseWordRe =
+    /[a-zA-Z\u00C0-\u1EF9]*[\u0102\u0103\u00C2\u00E2\u0110\u0111\u00CA\u00EA\u00D4\u00F4\u01A0\u01A1\u01AF\u01B0\u1EA0-\u1EF9][a-zA-Z\u00C0-\u1EF9]*/;
+
+  const segments = text.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g);
+
+  return segments
+    .map((seg) => {
+      if (seg.startsWith('$')) {
+        const isDisplay = seg.startsWith('$$');
+        const inner = isDisplay ? seg.slice(2, -2) : seg.slice(1, -1);
+
+        // Giải cứu câu tiếng Việt bị bọc nhầm vào $...$
+        if (!isDisplay && vietnameseWordRe.test(inner) && !inner.includes('\\text{')) {
+          return inner;
+        }
+
+        let cleanMath = inner;
+        for (const [re, latexCmd] of unicodeLatexPairs) {
+          cleanMath = cleanMath.replace(re, ` ${latexCmd} `);
+        }
+        return isDisplay ? `$$${cleanMath.trim()}$$` : `$${cleanMath.trim()}$`;
+      }
+
+      // Văn bản ngoài $...$: bọc riêng từng ký tự Toán Unicode vào $...$
+      let normalSeg = seg;
+      for (const [re, latexCmd] of unicodeLatexPairs) {
+        normalSeg = normalSeg.replace(re, `$${latexCmd}$`);
+      }
+      return normalSeg;
+    })
+    .join('');
 }
 
-export async function compressImageToWebp(blobOrDataUrl, maxWidth = 900, quality = 0.88) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    let objectUrl = '';
-    image.onload = () => {
+/**
+ * Render tất cả công thức LaTeX trong container bằng KaTeX
+ */
+export function renderMath(container) {
+  if (!container) return;
+
+  const doRender = () => {
+    if (typeof window.renderMathInElement === 'function') {
+      try {
+        window.renderMathInElement(container, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '$', right: '$', display: false },
+            { left: '\\(', right: '\\)', display: false },
+            { left: '\\[', right: '\\]', display: true }
+          ],
+          throwOnError: false,
+          strict: false
+        });
+      } catch (err) {
+        console.warn('KaTeX render warning:', err);
+      }
+    }
+  };
+
+  if (typeof window.renderMathInElement === 'function') {
+    doRender();
+  } else {
+    window.addEventListener('load', doRender, { once: true });
+  }
+}
+
+/**
+ * Nén Blob hoặc DataURL ảnh sang định dạng WebP nền trắng, nhẹ và sắc nét
+ */
+export async function compressImageToWebp(blobOrDataUrl, maxWidth = 900, quality = 0.85) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    let objectUrl = null;
+
+    img.onload = () => {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
-      let width = image.naturalWidth || image.width;
-      let height = image.naturalHeight || image.height;
+      let width = img.naturalWidth || img.width || 600;
+      let height = img.naturalHeight || img.height || 400;
+
       if (width > maxWidth) {
         height = Math.round((height * maxWidth) / width);
         width = maxWidth;
       }
+
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
-      const context = canvas.getContext('2d', { alpha: false });
-      context.fillStyle = '#fff';
-      context.fillRect(0, 0, width, height);
-      context.drawImage(image, 0, 0, width, height);
+      const ctx = canvas.getContext('2d');
+
+      // Đổ nền trắng để hình vẽ vector nét đen nền trong suốt hiển thị rõ ràng
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+
       resolve(canvas.toDataURL('image/webp', quality));
     };
-    image.onerror = () => {
+
+    img.onerror = () => {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
-      reject(new Error('Không thể xử lý hình ảnh đính kèm.'));
+      resolve(typeof blobOrDataUrl === 'string' ? blobOrDataUrl : '');
     };
+
     if (blobOrDataUrl instanceof Blob) {
       objectUrl = URL.createObjectURL(blobOrDataUrl);
-      image.src = objectUrl;
+      img.src = objectUrl;
     } else {
-      image.src = blobOrDataUrl;
+      img.src = String(blobOrDataUrl || '');
     }
   });
 }
 
-export function renderPromptHtml(text) {
-  const lines = String(text || '').replace(/\r/g, '').split('\n');
-  const blocks = [];
-  let i = 0;
-
-  const renderInlineImages = (value) =>
-    escapeHtml(value).replace(
-      /!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/gi,
-      (_match, alt, url) =>
-        `<figure class="question-figure"><img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" loading="lazy"></figure>`
-    );
-
-  while (i < lines.length) {
-    const line = lines[i].trim();
-    if (!line) {
-      i++;
-      continue;
-    }
-
-    if (/^<table\b/i.test(line)) {
-      const tableLines = [];
-      while (i < lines.length) {
-        tableLines.push(lines[i].trim());
-        if (/<\/table>/i.test(lines[i])) break;
-        i++;
-      }
-      blocks.push(`<div class="question-rich-content">${formatQuestionHtml(tableLines.join('\n'))}</div>`);
-      i++;
-      continue;
-    }
-
-    const markdownRows = [];
-    if (/^\|.*\|$/.test(line)) {
-      while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
-        markdownRows.push(lines[i].trim());
-        i++;
-      }
-      if (markdownRows.length >= 2) {
-        const parseRow = (row) =>
-          row
-            .replace(/^\|/, '')
-            .replace(/\|$/, '')
-            .split('|')
-            .map((cell) => cell.trim());
-        const header = parseRow(markdownRows[0]);
-        const separator = parseRow(markdownRows[1]).every((cell) => /^:?-+:?$/.test(cell));
-        if (separator) {
-          const body = markdownRows.slice(2).map(parseRow);
-          blocks.push(
-            `<div class="table-wrapper"><table class="data-table question-table"><thead><tr>${header
-              .map((cell) => `<th>${escapeHtml(cell)}</th>`)
-              .join('')}</tr></thead><tbody>${body
-              .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
-              .join('')}</tbody></table></div>`
-          );
-          continue;
-        }
-      }
-      i--;
-    }
-
-    const pipeRows = [];
-    if (/^-\s*.+:\s*.+/.test(line)) {
-      const keyValueStart = i;
-      while (i < lines.length) {
-        const row = lines[i].trim().match(/^-\s*(.+?):\s*(.*)$/);
-        if (!row) break;
-        const values = row[2].split('|').map((cell) => cell.trim()).filter(Boolean);
-        if (values.length < 2) break;
-        pipeRows.push([row[1].trim(), values]);
-        i++;
-      }
-      if (pipeRows.length >= 2) {
-        const columnCount = pipeRows[0][1].length;
-        const consistent = pipeRows.every((row) => row[1].length === columnCount);
-        if (consistent) {
-          blocks.push(
-            `<div class="table-wrapper"><table class="data-table question-table"><tbody>${pipeRows
-              .map(
-                (row) =>
-                  `<tr><th scope="row">${escapeHtml(row[0])}</th>${row[1]
-                    .map((cell) => `<td>${escapeHtml(cell)}</td>`)
-                    .join('')}</tr>`
-              )
-              .join('')}</tbody></table></div>`
-          );
-          continue;
-        }
-      }
-      i = keyValueStart;
-    }
-
-    if (/^<img\b/i.test(line)) {
-      const safe = line.match(/src=["'](https?:\/\/[^"']+|data:image\/[^"']+)["']/i);
-      if (safe) {
-        const alt = line.match(/alt=["']([^"']*)["']/i)?.[1] || 'Hình minh họa';
-        blocks.push(
-          `<figure class="question-figure"><img src="${escapeHtml(safe[1])}" alt="${escapeHtml(alt)}" loading="lazy"></figure>`
-        );
-        i++;
-        continue;
-      }
-    }
-
-    if (/!\[[^\]]*\]\((?:https?:\/\/|data:image\/)/i.test(line)) {
-      blocks.push(`<div>${renderInlineImages(line)}</div>`);
-      i++;
-      continue;
-    }
-
-    if (line.startsWith('- ')) {
-      blocks.push(`<div style="margin-block:0.25rem;">${escapeHtml(line.replace(/^-\s*/, '• '))}</div>`);
-    } else {
-      blocks.push(`<div style="white-space:pre-line;">${escapeHtml(line)}</div>`);
-    }
-    i++;
-  }
-
-  return blocks.join('');
+export function formatDuration(totalSeconds = 0) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export function renderMath(root) {
-  if (!root || typeof window.renderMathInElement !== 'function') return;
+export function formatDateTime(ts) {
+  if (!ts) return 'Vừa xong';
   try {
-    window.renderMathInElement(root, {
-      delimiters: [
-        { left: '$$', right: '$$', display: true },
-        { left: '$', right: '$', display: false },
-        { left: '\\(', right: '\\)', display: false },
-        { left: '\\[', right: '\\]', display: true }
-      ],
-      throwOnError: false
+    const date = typeof ts?.toDate === 'function' ? ts.toDate() : new Date(ts);
+    if (Number.isNaN(date.getTime())) return 'Vừa xong';
+    return date.toLocaleString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
     });
   } catch {
-    // ignore KaTeX rendering errors on malformed user input
+    return 'Vừa xong';
   }
 }
 
-export function formatDuration(seconds) {
-  const s = Math.max(0, Math.round(Number(seconds) || 0));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-}
-
-export function formatDateTime(iso) {
-  if (!iso) return '—';
-  try {
-    return new Intl.DateTimeFormat('vi-VN', {
-      dateStyle: 'short',
-      timeStyle: 'short'
-    }).format(new Date(iso));
-  } catch {
-    return String(iso);
+export function showToast(message, type = 'info') {
+  let container = document.getElementById('toast-container');
+  if (!container) {
+    container = document.createElement('div');
+    container.id = 'toast-container';
+    document.body.appendChild(container);
   }
-}
+  container.style.cssText =
+    'position:fixed; bottom:1.25rem; right:1.25rem; z-index:9999; display:flex; flex-direction:column; gap:0.5rem; max-width:360px;';
 
-export function showToast(message) {
-  let region = document.getElementById('app-toast-region');
-  if (!region) {
-    region = document.createElement('div');
-    region.id = 'app-toast-region';
-    region.setAttribute('aria-live', 'polite');
-    region.style.cssText =
-      'position:fixed;bottom:1.25rem;right:1.25rem;z-index:50;display:flex;flex-direction:column;gap:0.5rem;max-width:min(360px,calc(100vw - 2rem));';
-    document.body.append(region);
-  }
-  const item = document.createElement('div');
-  item.className = 'alert alert-info';
-  item.style.boxShadow = '0 8px 24px rgb(15 23 42 / 0.15)';
-  item.textContent = message;
-  region.append(item);
-  setTimeout(() => item.remove(), 3500);
-}
-
-/**
- * Syncs aria-invalid and aria-describedby with :user-invalid (and adds fallback
- * classes when :user-invalid is unsupported), per modern-web-guidance.
- */
-export function initFormValidation(form) {
-  if (!form) return;
-  const supportsUserInvalid = CSS.supports('selector(:user-invalid)');
-  const dirtyState = new WeakMap();
-
-  const linkError = (el, shown) => {
-    const errorId = el.dataset.error;
-    if (!errorId) return;
-    const ids = (el.getAttribute('aria-describedby') || '')
-      .split(/\s+/)
-      .filter((id) => id && id !== errorId);
-    if (shown) ids.push(errorId);
-    if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
-    else el.removeAttribute('aria-describedby');
+  const bgMap = {
+    success: '#16a34a',
+    error: '#dc2626',
+    info: '#1e293b'
   };
 
-  const syncField = (el) => {
-    if (!el.matches?.('input, select, textarea')) return;
-    let invalid = false;
-    if (supportsUserInvalid) {
-      invalid = el.matches(':user-invalid');
-    } else {
-      const st = dirtyState.get(el);
-      if (st?.hasBlurred) invalid = !el.validity.valid;
-      el.classList.toggle('user-invalid-fallback', invalid);
-      el.classList.toggle('user-valid-fallback', Boolean(st?.hasBlurred && el.validity.valid));
-    }
-    el.setAttribute('aria-invalid', invalid ? 'true' : 'false');
-    linkError(el, invalid);
-  };
+  const toast = document.createElement('div');
+  toast.style.cssText = `background:${bgMap[type] || bgMap.info}; color:#fff; padding:0.75rem 1rem; border-radius:8px; box-shadow:0 8px 20px rgba(0,0,0,0.18); font-size:0.9rem; font-weight:500; transition:opacity 0.25s ease;`;
+  toast.textContent = message;
+  container.appendChild(toast);
 
-  form.querySelectorAll('input, select, textarea').forEach((el) => {
-    el.setAttribute('aria-invalid', 'false');
-  });
-
-  form.addEventListener(
-    'blur',
-    (e) => {
-      const el = e.target;
-      if (!el.matches?.('input, select, textarea')) return;
-      const st = dirtyState.get(el) || { hasInteracted: false, hasBlurred: false };
-      st.hasBlurred = true;
-      dirtyState.set(el, st);
-      syncField(el);
-    },
-    true
-  );
-
-  form.addEventListener('input', (e) => {
-    const el = e.target;
-    if (!el.matches?.('input, select, textarea')) return;
-    const st = dirtyState.get(el) || { hasInteracted: false, hasBlurred: false };
-    st.hasInteracted = true;
-    dirtyState.set(el, st);
-    if (el.getAttribute('aria-invalid') === 'true' || st.hasBlurred) {
-      syncField(el);
-    }
-  });
-
-  form.addEventListener(
-    'invalid',
-    (e) => {
-      const el = e.target;
-      dirtyState.set(el, { hasInteracted: true, hasBlurred: true });
-      syncField(el);
-    },
-    true
-  );
+  setTimeout(() => {
+    toast.style.opacity = '0';
+    setTimeout(() => toast.remove(), 260);
+  }, 3200);
 }
 
-/**
- * Fallback for <dialog closedby="any"> on browsers without closedBy support.
- */
-export function enableDialogBackdropClose(dialog) {
-  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
-  const outside = (e) => {
-    const r = dialog.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  let pressedOutside = false;
-  dialog.addEventListener('pointerdown', (e) => {
-    pressedOutside = outside(e);
+export function initFormValidation(formEl) {
+  if (!formEl) return;
+  const inputs = formEl.querySelectorAll('input[data-error], textarea[data-error], select[data-error]');
+  inputs.forEach((inp) => {
+    const errEl = document.getElementById(inp.dataset.error);
+    if (errEl) errEl.style.display = 'none';
+
+    const validate = () => {
+      if (!errEl) return;
+      errEl.style.display = inp.checkValidity() ? 'none' : 'block';
+    };
+
+    inp.addEventListener('blur', validate);
+    inp.addEventListener('input', () => {
+      if (errEl && inp.checkValidity()) errEl.style.display = 'none';
+    });
   });
-  dialog.addEventListener('pointerup', (e) => {
-    if (pressedOutside && outside(e)) dialog.close();
+}
+
+export function enableDialogBackdropClose(dialogEl) {
+  if (!dialogEl) return;
+  dialogEl.addEventListener('click', (e) => {
+    const rect = dialogEl.getBoundingClientRect();
+    const clickedOutside =
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom;
+    if (clickedOutside) dialogEl.close();
   });
 }

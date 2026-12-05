@@ -1,218 +1,27 @@
 rules_version = '2';
-
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ===============================================================
-    // Assumed Data Model
-    // ===============================================================
-    //
-    // Collection: admins
-    // Document ID: {uid} (Firebase Auth UID)
-    // Access: Read-only by the matching authenticated user; writes disabled (managed via Console).
-    //
-    // Collection: exams
-    // Document ID: {examId}
-    // Fields:
-    //   - title: string (required, 1..200 chars)
-    //   - description: string (optional, 0..2000 chars)
-    //   - isPublished: bool (required)
-    //   - timeLimitMinutes: int (required, 0..600)
-    //   - questions: list (required, 1..200 items)
-    //   - shuffleQuestions: bool (optional)
-    //   - shuffleOptions: bool (optional)
-    //   - createdAt: timestamp | string (optional, immutable if set)
-    //   - updatedAt: timestamp | string (optional)
-    //   - createdBy: string (optional, 0..128 chars, immutable if set)
-    //
-    // Collection: submissions
-    // Document ID: {submissionId}
-    // Fields:
-    //   - examId: string (required, 1..128 chars, must exist in /exams, immutable)
-    //   - examTitle: string (optional, 0..200 chars)
-    //   - studentName: string (required, 1..120 chars)
-    //   - studentCode: string (optional, 0..50 chars)
-    //   - studentClass: string (optional, 0..50 chars)
-    //   - answers: map | list (required, size <= 200)
-    //   - autoScore: number (required, >= 0)
-    //   - manualScore: number | null (optional, >= 0)
-    //   - totalScore: number | null (optional, >= 0)
-    //   - maxScore: number (required, > 0)
-    //   - status: string (required, 'auto_graded' | 'needs_review' on create; + 'graded' on admin update)
-    //   - durationSeconds: number (optional, 0..86400)
-    //   - submittedAt: timestamp | string (required, immutable)
-    //   - adminFeedback: string (optional, 0..2000 chars)
-    //   - questionGrades: map | list | null (optional, size <= 200)
-    //
-    // ===============================================================
-
-    // ===============================================================
-    // Helper Functions
-    // ===============================================================
-
-    function isAuthenticated() {
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
-    }
-
-    function isAdmin() {
-      return isAuthenticated() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
-    }
-
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
-    }
-
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
-    }
-
-    function isValidString(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
-    }
-
-    function isValidOptionalString(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
-    }
-
-    function isValidTimestampOrString(val) {
-      return val is timestamp || (val is string && val.size() > 0 && val.size() <= 64);
-    }
-
-    // ===============================================================
-    // Domain Validators
-    // ===============================================================
-
-    function isValidExam(data) {
-      return hasOnlyAllowedFields([
-          'title', 'description', 'isPublished', 'published',
-          'timeLimitMinutes', 'durationMinutes',
-          'questions', 'shuffleQuestions', 'shuffleOptions',
-          'showSolutionAfterSubmit',
-          'questionCount', 'questionChunkCount', 'pageAssets',
-          'isChunked', 'chunkCount',
-          'createdAt', 'updatedAt', 'createdBy'
-        ]) &&
-        hasRequiredFields(['title', 'isPublished', 'timeLimitMinutes', 'questions']) &&
-        isValidString(data.title, 1, 200) &&
-        isValidOptionalString(data, 'description', 2000) &&
-        data.isPublished is bool &&
-        data.timeLimitMinutes is int &&
-        data.timeLimitMinutes >= 0 &&
-        data.timeLimitMinutes <= 600 &&
-        data.questions is list &&
-        data.questions.size() >= 0 &&
-        data.questions.size() <= 200 &&
-        (!('questionCount' in data) || (data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 200)) &&
-        (!('questionChunkCount' in data) || (data.questionChunkCount is int && data.questionChunkCount >= 0 && data.questionChunkCount <= 20)) &&
-        (!('isChunked' in data) || data.isChunked is bool) &&
-        (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20)) &&
-        ((data.questions.size() > 0) ||
-          (data.questionChunkCount is int && data.questionChunkCount > 0 && data.questionCount > 0)) &&
-        (!('shuffleQuestions' in data) || data.shuffleQuestions is bool) &&
-        (!('shuffleOptions' in data) || data.shuffleOptions is bool) &&
-        (!('pageAssets' in data) || (data.pageAssets is list && data.pageAssets.size() <= 500)) &&
-        (!('createdAt' in data) || isValidTimestampOrString(data.createdAt)) &&
-        (!('updatedAt' in data) || isValidTimestampOrString(data.updatedAt)) &&
-        isValidOptionalString(data, 'createdBy', 128);
-    }
-
-    function isValidSubmission(data) {
-      return hasOnlyAllowedFields([
-          'examId', 'examTitle', 'studentName', 'studentCode', 'studentClass',
-          'answers', 'autoScore', 'manualScore', 'totalScore', 'maxScore',
-          'status', 'durationSeconds', 'submittedAt', 'adminFeedback', 'questionGrades'
-        ]) &&
-        hasRequiredFields([
-          'examId', 'studentName', 'answers', 'autoScore',
-          'maxScore', 'status', 'submittedAt'
-        ]) &&
-        isValidString(data.examId, 1, 128) &&
-        exists(/databases/$(database)/documents/exams/$(data.examId)) &&
-        isValidOptionalString(data, 'examTitle', 200) &&
-        isValidString(data.studentName, 1, 120) &&
-        isValidOptionalString(data, 'studentCode', 50) &&
-        isValidOptionalString(data, 'studentClass', 50) &&
-        (data.answers is map || data.answers is list) &&
-        data.answers.size() <= 200 &&
-        data.autoScore is number &&
-        data.autoScore >= 0 &&
-        (!('manualScore' in data) || data.manualScore == null || (data.manualScore is number && data.manualScore >= 0)) &&
-        (!('totalScore' in data) || data.totalScore == null || (data.totalScore is number && data.totalScore >= 0)) &&
-        data.maxScore is number &&
-        data.maxScore > 0 &&
-        data.status in ['auto_graded', 'needs_review', 'graded'] &&
-        (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400)) &&
-        isValidTimestampOrString(data.submittedAt) &&
-        isValidOptionalString(data, 'adminFeedback', 2000) &&
-        (!('questionGrades' in data) || data.questionGrades == null || ((data.questionGrades is map || data.questionGrades is list) && data.questionGrades.size() <= 200));
-    }
-
-    // ===============================================================
-    // Collection Rules
-    // ===============================================================
-
-    // Admin allowlist (managed exclusively via Firebase Console / Admin SDK)
-    match /admins/{uid} {
-      allow read: if isOwner(uid);
-      allow write: if false;
-    }
-
-    // Exams: published exams are readable by anyone; all operations require admin except reading published exams
+    // Đề thi và các cụm câu hỏi (questionChunks)
     match /exams/{examId} {
-      allow read: if resource.data.isPublished == true || resource.data.published == true || isAdmin();
-      allow create: if isAdmin() && isValidExam(request.resource.data);
-      allow update: if isAdmin() &&
-        isValidExam(request.resource.data) &&
-        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
-        (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy);
-      allow delete: if isAdmin();
+      allow read: if true;
+      allow create, update, delete: if isSignedIn();
 
       match /questionChunks/{chunkId} {
-        allow read: if get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true || isAdmin();
-        allow create, update, delete: if isAdmin();
+        allow read: if true;
+        allow create, update, delete: if isSignedIn();
       }
     }
 
-    // Imported PDF raster assets are stored separately to stay below exam document size limits.
-    match /examAssets/{examId}/assets/{assetId} {
-      allow read: if get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true || isAdmin();
-      allow create, update: if isAdmin()
-        && request.resource.data.keys().hasOnly(['imageUrl'])
-        && request.resource.data.imageUrl is string
-        && request.resource.data.imageUrl.size() <= 900 * 1024;
-      allow delete: if isAdmin();
-    }
-
-    match /examQuestions/{examId}/chunks/{chunkId} {
-      allow read: if get(/databases/$(database)/documents/exams/$(examId)).data.isPublished == true || isAdmin();
-      allow create, update: if isAdmin()
-        && request.resource.data.keys().hasOnly(['questions'])
-        && request.resource.data.questions is list
-        && request.resource.data.questions.size() > 0
-        && request.resource.data.questions.size() <= 10;
-      allow delete: if isAdmin();
-    }
-
-    // Submissions: anyone can submit for an existing exam; only admins can read, grade/update, or delete
+    // Bài nộp của học sinh: Học sinh nộp bài tự do, chỉ Admin đăng nhập mới được sửa điểm hoặc xóa
     match /submissions/{submissionId} {
-      allow read: if isAdmin();
-      allow create: if isValidSubmission(request.resource.data) &&
-        request.resource.data.status in ['auto_graded', 'needs_review'];
-      allow update: if isAdmin() &&
-        isValidSubmission(request.resource.data) &&
-        request.resource.data.examId == resource.data.examId &&
-        request.resource.data.submittedAt == resource.data.submittedAt;
-      allow delete: if isAdmin();
-    }
-
-    // Default deny all other paths
-    match /{document=**} {
-      allow read, write: if false;
+      allow create: if request.resource.data.examId is string
+                    && request.resource.data.studentName is string;
+      allow read, update, delete: if isSignedIn();
     }
   }
 }
