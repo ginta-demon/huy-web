@@ -1,6 +1,172 @@
 import { escapeHtml, normalizeMathText, compressImageToWebp } from './ui-helpers.js';
 
 /**
+ * Bộ nhớ đệm danh sách model khả dụng theo từng API Key trong phiên làm việc
+ * giúp tránh gọi lại API tra cứu danh sách model ở mỗi cụm trang PDF.
+ */
+const geminiModelCache = new Map();
+
+/**
+ * Danh sách thứ tự ưu tiên các model Multimodal đọc công thức Toán & định vị đồ thị tốt nhất
+ * trên Google AI Studio (cập nhật chuẩn thế hệ Gemini 3.x sau khi gemini-2.5-flash ngừng mở cho key mới).
+ */
+const PREFERRED_VISION_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite'
+];
+
+/**
+ * Tự động truy vấn danh sách model thực tế mà API Key của người dùng được phép gọi generateContent,
+ * giúp không bao giờ bị lỗi 404 khi Google nâng cấp hoặc đóng model cũ.
+ */
+async function resolveGeminiVisionCandidates(apiKey) {
+  if (geminiModelCache.has(apiKey)) {
+    return geminiModelCache.get(apiKey);
+  }
+
+  const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+  let discoveredIds = [];
+
+  try {
+    const res = await fetch(listUrl);
+    if (res.status === 400 || res.status === 403) {
+      const errJson = await res.json().catch(() => ({}));
+      const detail = errJson?.error?.message || `HTTP ${res.status}`;
+      throw new Error(`Gemini API Key không hợp lệ hoặc bị từ chối quyền truy cập (${detail}).`);
+    }
+
+    if (res.ok) {
+      const data = await res.json();
+      const rawModels = Array.isArray(data?.models) ? data.models : [];
+
+      // Chỉ giữ các model Gemini đa phương thức chuẩn hỗ trợ generateContent (loại trừ TTS, tạo ảnh, audio live, embedding)
+      const excludedPattern = /(-tts|-image|-live|-audio|-transcribe|-embedding|-computer-use|-robotics|-cyber|imagen|veo|gemma|learnlm|aqa)/i;
+
+      discoveredIds = rawModels
+        .filter(
+          (m) =>
+            typeof m?.name === 'string' &&
+            m.name.startsWith('models/gemini-') &&
+            !excludedPattern.test(m.name) &&
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m) => m.name.replace(/^models\//, ''));
+    }
+  } catch (err) {
+    // Nếu lỗi xác thực Key thì ném thẳng để báo rõ cho Admin
+    if (err.message && err.message.includes('Gemini API Key không hợp lệ')) {
+      throw err;
+    }
+    console.warn('Không lấy được danh sách model tự động, chuyển sang danh sách mặc định:', err);
+  }
+
+  const discoveredSet = new Set(discoveredIds);
+  const orderedCandidates = [];
+
+  // 1. Đưa các model ưu tiên có mặt trong tài khoản của người dùng lên đầu
+  for (const pref of PREFERRED_VISION_MODELS) {
+    if (discoveredSet.has(pref)) {
+      orderedCandidates.push(pref);
+    }
+  }
+
+  // 2. Bổ sung các model dòng Flash khác tìm thấy trong tài khoản (ưu tiên số phiên bản mới hơn)
+  const extraFlash = discoveredIds
+    .filter((id) => id.includes('flash') && !orderedCandidates.includes(id))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  orderedCandidates.push(...extraFlash);
+
+  // 3. Bổ sung các model dòng Pro tìm thấy (nếu có) làm phương án dự phòng tiếp theo
+  const extraPro = discoveredIds
+    .filter((id) => id.includes('pro') && !orderedCandidates.includes(id))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  orderedCandidates.push(...extraPro);
+
+  // 4. Đảm bảo luôn có danh sách fallback cứng nếu API list rỗng
+  for (const fallback of PREFERRED_VISION_MODELS) {
+    if (!orderedCandidates.includes(fallback)) {
+      orderedCandidates.push(fallback);
+    }
+  }
+
+  geminiModelCache.set(apiKey, orderedCandidates);
+  return orderedCandidates;
+}
+
+/**
+ * Gọi generateContent với cơ chế tự động nhảy sang model kế tiếp nếu gặp lỗi 404 / 400 (model ngừng hỗ trợ).
+ */
+async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, responseSchema) {
+  let lastErrorMsg = 'Không tìm thấy model Gemini phù hợp.';
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const modelId = candidateModels[i];
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    // Lưu ý quan trọng cho Gemini 3.x (3.5-flash-lite / 3.6-flash / 3.8-flash):
+    // Không truyền tham số temperature cũ để tránh xung đột với cơ chế suy luận mặc định của dòng 3.x.
+    const requestBody = {
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema
+      }
+    };
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody)
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      const resParts = data?.candidates?.[0]?.content?.parts || [];
+      // Lọc bỏ part suy nghĩ nội bộ (part.thought === true) trên các model Gemini 3.x để lấy đúng chuỗi JSON kết quả
+      const jsonPart =
+        resParts.find((p) => !p.thought && typeof p.text === 'string') ||
+        resParts[resParts.length - 1];
+
+      const rawText = String(jsonPart?.text || '[]')
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      return {
+        parsedBatch: JSON.parse(rawText || '[]'),
+        workingModel: modelId
+      };
+    }
+
+    const errPayload = await res.json().catch(() => ({}));
+    const apiMsg = errPayload?.error?.message || `HTTP ${res.status}`;
+    lastErrorMsg = `[${modelId}] ${apiMsg}`;
+
+    // Nếu lỗi 404 (model bị đóng/không tồn tại) hoặc 400 do model không hỗ trợ cấu hình -> thử ngay model tiếp theo
+    if (res.status === 404 || res.status === 400 || res.status === 503) {
+      console.warn(`Model ${modelId} trả về ${res.status}, đang tự động chuyển sang model dự phòng kế tiếp...`);
+      continue;
+    }
+
+    // Nếu lỗi 401/403 (sai API key) hoặc 429 (hết hạn mức miễn phí trong phút) -> báo rõ nguyên nhân
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`API Key bị từ chối (${apiMsg}). Hãy kiểm tra lại Gemini API Key.`);
+    }
+    if (res.status === 429) {
+      throw new Error(`Tài khoản Gemini API đang chạm giới hạn tốc độ miễn phí (429). Vui lòng đợi khoảng 30 giây rồi thử lại.`);
+    }
+  }
+
+  throw new Error(`Không gọi được Gemini Vision API: ${lastErrorMsg}`);
+}
+
+/**
  * Kiểm tra tính hợp lệ của đường dẫn hình ảnh (DataURL WebP/PNG/JPEG, Blob hoặc HTTPS)
  */
 export function sanitizeImageUrl(url) {
@@ -87,7 +253,7 @@ export function parseQuizContent(rawContent, format = 'txt') {
 
 /**
  * Tải và bóc tách trực tiếp đề thi từ link chia sẻ Google Docs
- * Ưu tiên tải bản xuất .docx để giữ nguyên 100% phương trình Toán và hình vẽ!
+ * Ưu tiên tải bản xuất .docx để giữ nguyên 100% phương trình Toán và hình vẽ.
  */
 export async function parseGoogleDocsUrl(url, onProgress = () => {}) {
   const match = String(url || '').match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
@@ -460,7 +626,6 @@ async function parseDocxBlob(blobOrFile, onProgress = () => {}) {
 
 /* ============================================================================
  * PHẦN 2: BỘ BÓC TÁCH CẤU TRÚC ĐỀ THI CHUẨN VIỆT NAM (4 PHẦN)
- * Xuất ra schema chuẩn đồng nhất: { id, number, type, points, text, options, subItems, correctAnswer, explanation, imageUrl, sourcePage }
  * ============================================================================ */
 
 export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
@@ -522,16 +687,13 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
     const line = String(raw || '').trim();
     if (!line) continue;
 
-    // Bỏ qua dòng đánh số trang (VD: "Trang 2/20")
     if (/^Trang\s+\$?\d+\s*\/\s*\d+\$?$/i.test(line)) continue;
 
-    // Dừng khi chạm phần Bảng đáp án / Ma trận đặc tả cuối đề
     if (/^(BẢNG ĐÁP ÁN|PHÂN TÍCH MA TRẬN|MA TRẬN ĐỀ)/i.test(line)) {
       flushQuestion();
       break;
     }
 
-    // Nhận diện tiêu đề Phần I, II, III, IV
     if (/^PHẦN\s+(I|1|II|2|III|3|IV|4)\b/i.test(line)) {
       flushQuestion();
       if (/ĐÚNG\s*\/?\s*SAI/i.test(line) || /^PHẦN\s+(II|2)\b/i.test(line)) {
@@ -547,14 +709,12 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Nhận diện mốc trang nội bộ (từ Local PDF Parser)
     const pageTagMatch = line.match(/^@@PDF_PAGE_(\d+)@@$/);
     if (pageTagMatch) {
       if (currentQ && !currentQ.sourcePage) currentQ.sourcePage = Number(pageTagMatch[1]);
       continue;
     }
 
-    // Nhận diện bắt đầu Câu hỏi mới: "Câu 1.", "Câu 1:", "Câu 2 (1 điểm):"
     const qStart = line.match(/^Câu\s+(\d+)\s*(?:\(([\d.,]+)\s*điểm\))?\s*[.:]\s*(.*)$/i);
     if (qStart) {
       flushQuestion();
@@ -576,7 +736,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
 
     if (!currentQ) continue;
 
-    // Thuộc tính cấu hình nhanh trong văn bản mẫu (Loại: ..., Điểm: ...)
     const typeMeta = line.match(/^Loại\s*:\s*(multiple_choice|true_false|short_answer|essay)$/i);
     if (typeMeta) {
       currentQ.explicitType = typeMeta[1].toLowerCase();
@@ -588,7 +747,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Nhận diện phần Lời giải chi tiết
     const solStart = line.match(/^(Lời giải|Hướng dẫn giải)\s*[.:]?\s*(.*)$/i);
     if (solStart) {
       state = 'SOLUTION';
@@ -596,7 +754,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Bắt dòng Đáp án cho câu Đúng/Sai (VD: "Đáp án: Đ, Đ, S, Đ")
     const tfAnsMatch = line.match(/^Đáp án\s*[.:]\s*([ĐDSsTrueFalse,\s-]+)$/i);
     if (tfAnsMatch && currentQ.subItems.length > 0) {
       const tokens = tfAnsMatch[1]
@@ -611,7 +768,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Bắt dòng chốt đáp án Trắc nghiệm: "Chọn C." hoặc "Đáp án: C"
     const mcAnsMatch = line.match(/^(?:Chọn|Đáp án(?:\s+đúng)?)\s*[.:]?\s*([A-D])\b\.?$/i);
     if (mcAnsMatch) {
       currentQ.correctAnswer = mcAnsMatch[1].toUpperCase();
@@ -619,7 +775,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Bắt dòng Đáp số trả lời ngắn: "Đáp số: -12." hoặc "Đáp án: 7/3 | 2,33"
     const shortAnsMatch = line.match(/^(?:Đáp số|Đáp án)\s*[.:]\s*(.+?)\.?$/i);
     if (shortAnsMatch && currentQ.options.length === 0) {
       currentQ.correctAnswer = shortAnsMatch[1].replace(/\$/g, '').trim();
@@ -632,7 +787,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Nhận diện các phương án A. B. C. D. (Hỗ trợ cả chữ Hy Lạp Α, Β trong PDF và nhiều phương án trên 1 dòng)
     const normalizedOptLine = line.replace(/^\u0391(?=[.)]\s)/, 'A').replace(/\u0392(?=[.)]\s)/g, 'B');
     if (/^[*_]?A[.)]\s*/.test(normalizedOptLine)) {
       state = 'OPTIONS';
@@ -665,7 +819,6 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       continue;
     }
 
-    // Nhận diện mệnh đề a), b), c), d) của câu Đúng/Sai
     const tfItemMatch = line.match(/^([*_]?)([a-d])\)\s+(.*)$/);
     if (tfItemMatch && (sectionType === 'true_false' || state === 'TF_ITEMS')) {
       state = 'TF_ITEMS';
@@ -708,12 +861,15 @@ async function renderPdfPageCanvas(pdfDoc, pageNumber, scale = 2.0) {
 }
 
 /**
- * Chế độ 1: Gemini Flash Vision OCR Toán học + Tự động cắt khung đồ thị / bảng biến thiên
+ * Chế độ 1: Gemini Vision OCR Toán học + Tự động dò tìm model Gemini 3.x + Tự động cắt đồ thị
  */
 async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
   if (!window.pdfjsLib) throw new Error('Thư viện PDF.js chưa được nạp trong index.html.');
 
-  onProgress('Đang khởi tạo trình đọc PDF độ phân giải cao...', 5);
+  onProgress('Đang kiểm tra kết nối & dò tìm model Gemini Vision khả dụng...', 4);
+  let candidateModels = await resolveGeminiVisionCandidates(apiKey);
+
+  onProgress(`Đã kết nối model ${candidateModels[0]}! Đang mở file PDF...`, 8);
   const pdfDoc = await window.pdfjsLib.getDocument({ data: await pdfFile.arrayBuffer() }).promise;
   const totalPages = pdfDoc.numPages;
   const pdfPages = [];
@@ -752,7 +908,10 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
   for (let start = 1; start <= totalPages; start += BATCH_SIZE) {
     const end = Math.min(totalPages, start + BATCH_SIZE - 1);
     const pct = Math.round(((start - 1) / totalPages) * 85) + 10;
-    onProgress(`AI Vision đang đọc LaTeX & cắt đồ thị trang ${start}-${end}/${totalPages}...`, pct);
+    onProgress(
+      `AI Vision (${candidateModels[0]}) đang đọc LaTeX & cắt đồ thị trang ${start}-${end}/${totalPages}...`,
+      pct
+    );
 
     const batchCanvases = [];
     const parts = [];
@@ -778,29 +937,18 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
 4. Nếu bản thân ĐỀ BÀI của câu hỏi có hình vẽ đồ thị, hình không gian hoặc bảng biến thiên: đặt figureBatchPage (từ 1 đến ${batchCanvases.length}) và figureBox = [ymin, xmin, ymax, xmax] (thang 0..1000) bao trọn vùng hình đó. Nếu câu hỏi không có hình (hoặc hình chỉ thuộc phần Lời giải), đặt figureBatchPage = 0 và figureBox = [].`
     });
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-            responseSchema
-          }
-        })
-      }
+    const { parsedBatch, workingModel } = await callGeminiVisionWithFallback(
+      apiKey,
+      candidateModels,
+      parts,
+      responseSchema
     );
 
-    if (!res.ok) {
-      throw new Error(`Gemini API trả về lỗi (${res.status}). Hãy kiểm tra lại Gemini API Key trong mục Cấu hình AI OCR.`);
+    // Khóa model hoạt động tốt lên đầu danh sách cho các cụm trang tiếp theo
+    if (workingModel && candidateModels[0] !== workingModel) {
+      candidateModels = [workingModel, ...candidateModels.filter((m) => m !== workingModel)];
+      geminiModelCache.set(apiKey, candidateModels);
     }
-
-    const data = await res.json();
-    const rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-    const parsedBatch = JSON.parse(rawJsonText);
 
     for (const q of parsedBatch) {
       let croppedUrl = '';
@@ -836,7 +984,6 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
 
 /**
  * Chế độ 2: Local Spatial Masking PDF Parser (Không cần API Key)
- * Khắc phục lỗi biến x thành 1, lỗi rớt số mũ lên dòng trên và lọc bỏ chữ rác vùng đồ thị TikZ bên phải
  */
 async function parsePdfLocalSpatial(pdfFile, onProgress = () => {}) {
   if (!window.pdfjsLib) throw new Error('Thư viện PDF.js chưa được nạp trong index.html.');
@@ -869,7 +1016,6 @@ async function parsePdfLocalSpatial(pdfFile, onProgress = () => {}) {
           fontSize
         };
       })
-      // Lọc nhãn trục tọa độ ngắn nằm ở cột đồ thị bên phải (> 72% chiều ngang trang)
       .filter(
         (it) =>
           !(
