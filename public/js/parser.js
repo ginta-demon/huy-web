@@ -287,13 +287,22 @@ export function normalizeShortAnswer(val) {
     .replace(/\s+/g, '');
 }
 
+export function stripAnswerMetadata(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so|Answer|Key)\s*[:：]/i.test(line))
+    .join('\n')
+    .replace(/\s*(?:\[|\(|—|-)?\s*(?:Đáp\s+án|Dap\s+an|Đáp\s+số|Dap\s+so)\s*[:：]\s*(?:Đúng|Dung|Sai|D|S|True|False|[A-D]|[^)\]}\n]+)\s*(?:\]|\))?\s*$/iu, '')
+    .trim();
+}
+
 function normalizeQuestion(q, idx) {
   const validTypes = ['mcq', 'true_false', 'short_answer', 'essay'];
   const type = validTypes.includes(q.type) ? q.type : 'mcq';
   const options = Array.isArray(q.options) ? q.options.map((o) => String(o).trim()).filter(Boolean) : [];
   const items = Array.isArray(q.items)
     ? q.items.map((it) => ({
-        text: String(it.text || '').trim(),
+        text: stripAnswerMetadata(it.text),
         correct: Boolean(it.correct)
       }))
     : [];
@@ -302,7 +311,7 @@ function normalizeQuestion(q, idx) {
     id: q.id || `q${idx + 1}`,
     type,
     section: String(q.section || '').trim(),
-    prompt: String(q.prompt || '').trim(),
+    prompt: stripAnswerMetadata(q.prompt),
     imageUrl: sanitizeImageUrl(q.imageUrl),
     options: type === 'mcq' ? options : [],
     correctIndex:

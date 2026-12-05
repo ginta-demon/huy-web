@@ -3,7 +3,7 @@ import {
   getExamById,
   createSubmission
 } from './store.js';
-import { normalizeShortAnswer, sanitizeImageUrl } from './parser.js';
+import { normalizeShortAnswer, sanitizeImageUrl, stripAnswerMetadata } from './parser.js';
 import {
   escapeHtml,
   renderMath,
@@ -398,7 +398,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           <article class="question-card" id="card-${escapeHtml(q.id)}">
             <div class="field" style="margin-block-end:0;">
               <label for="ans-${escapeHtml(q.id)}">
-                Câu ${idx + 1} (${q.points} điểm - Tự luận): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+                Câu ${idx + 1} (${q.points} điểm - Tự luận): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
               </label>
               ${imgHtml}
               <textarea
@@ -419,7 +419,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           <article class="question-card" id="card-${escapeHtml(q.id)}">
             <div class="field" style="margin-block-end:0;">
               <label for="ans-${escapeHtml(q.id)}">
-                Câu ${idx + 1} (${q.points} điểm - Trả lời ngắn): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+                Câu ${idx + 1} (${q.points} điểm - Trả lời ngắn): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
               </label>
               ${imgHtml}
               <input
@@ -443,7 +443,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           <article class="question-card" id="card-${escapeHtml(q.id)}">
             <fieldset class="question-fieldset">
               <legend class="question-legend">
-                Câu ${idx + 1} (${q.points} điểm - Đúng / Sai): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+                Câu ${idx + 1} (${q.points} điểm - Đúng / Sai): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
               </legend>
               ${imgHtml}
               <div class="tf-list">
@@ -451,7 +451,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
                   .map(
                     (it, itemIdx) => `
                   <div class="tf-row">
-                    <span class="tf-text"><strong>${subLetters[itemIdx] || itemIdx + 1})</strong> ${escapeHtml(it.text)}</span>
+                    <span class="tf-text"><strong>${subLetters[itemIdx] || itemIdx + 1})</strong> ${escapeHtml(stripAnswerMetadata(it.text))}</span>
                     <div class="tf-choices">
                       <label class="tf-pill">
                         <input type="radio" name="${escapeHtml(q.id)}_${itemIdx}" value="true" data-qid="${escapeHtml(q.id)}" data-tf-idx="${itemIdx}" ${curObj[itemIdx] === true ? 'checked' : ''}>
@@ -478,7 +478,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
         <article class="question-card" id="card-${escapeHtml(q.id)}">
           <fieldset class="question-fieldset">
             <legend class="question-legend">
-              Câu ${idx + 1} (${q.points} điểm): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(q.prompt)}</span>
+              Câu ${idx + 1} (${q.points} điểm): <span style="font-weight:500; white-space:pre-line;">${escapeHtml(stripAnswerMetadata(q.prompt))}</span>
             </legend>
             ${imgHtml}
             <div class="option-list">
