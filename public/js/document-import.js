@@ -25,6 +25,14 @@ function loadScript(src) {
 }
 
 async function extractPdfText(file) {
+  const { text } = await extractPdfData(file);
+  if (!text.trim()) {
+    throw new Error('PDF không chứa văn bản có thể đọc. Hãy dùng PDF có text hoặc chuyển trang thành ảnh sang đề TXT.');
+  }
+  return text;
+}
+
+export async function extractPdfData(file) {
   const pdfjs = await import(`${PDFJS_CDN}/build/pdf.mjs`);
   pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS_CDN}/build/pdf.worker.mjs`;
 
@@ -58,14 +66,30 @@ async function extractPdfText(file) {
       })
       .filter(Boolean);
 
-    pages.push(pageLines.join('\n'));
+    const pageText = pageLines.join('\n');
+    let imageUrl = '';
+    try {
+      const viewport = page.getViewport({ scale: 1 });
+      const maxWidth = 1100;
+      const scale = viewport.width > maxWidth ? maxWidth / viewport.width : 1;
+      const renderViewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(renderViewport.width);
+      canvas.height = Math.ceil(renderViewport.height);
+      const context = canvas.getContext('2d', { alpha: false });
+      await page.render({ canvasContext: context, viewport: renderViewport }).promise;
+      imageUrl = canvas.toDataURL('image/jpeg', 0.62);
+    } catch {
+      imageUrl = '';
+    }
+
+    pages.push({ number: pageNumber, text: pageText, imageUrl });
   }
 
-  const text = pages.join('\n\n');
-  if (!text.trim()) {
-    throw new Error('PDF không chứa văn bản có thể đọc. Hãy dùng PDF có text hoặc chuyển trang thành ảnh sang đề TXT.');
-  }
-  return text;
+  return {
+    text: pages.map((page) => page.text).join('\n\n'),
+    pages
+  };
 }
 
 function htmlToPlainText(html) {
@@ -120,13 +144,24 @@ async function extractDocxText(file) {
   return text;
 }
 
-export async function extractDocumentText(file) {
+export async function extractDocumentData(file) {
   if (!file) throw new Error('Chưa chọn file tài liệu.');
   const name = file.name.toLowerCase();
-  if (name.endsWith('.pdf')) return extractPdfText(file);
-  if (name.endsWith('.docx')) return extractDocxText(file);
+  if (name.endsWith('.pdf')) {
+    const data = await extractPdfData(file);
+    if (!data.text.trim()) {
+      throw new Error('PDF không chứa văn bản có thể đọc. Hãy dùng PDF có text hoặc chuyển trang thành ảnh sang đề TXT.');
+    }
+    return data;
+  }
+  if (name.endsWith('.docx')) return { text: await extractDocxText(file), pages: [] };
   if (name.endsWith('.doc')) {
     throw new Error('File .doc là định dạng Word cũ. Hãy lưu lại thành .docx rồi tải lên.');
   }
   throw new Error('Chỉ hỗ trợ file PDF, DOCX hoặc DOC đã chuyển sang DOCX.');
+}
+
+export async function extractDocumentText(file) {
+  const data = await extractDocumentData(file);
+  return data.text;
 }

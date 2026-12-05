@@ -307,6 +307,23 @@ function buildDisplayQuestions(exam) {
   return groups.flatMap((g) => shuffleArray(g));
 }
 
+function sanitizeExamForTake(exam) {
+  return {
+    ...exam,
+    questions: (exam.questions || []).map((q) => ({
+      ...q,
+      prompt: stripAnswerMetadata(q.prompt),
+      correctIndex: -1,
+      correctAnswer: '',
+      explanation: '',
+      items: (q.items || []).map((item) => ({
+        text: stripAnswerMetadata(item.text),
+        correct: undefined
+      }))
+    }))
+  };
+}
+
 function isQuestionAnswered(q, val) {
   if (q.type === 'essay' || q.type === 'short_answer') {
     return Boolean(val && String(val).trim());
@@ -366,7 +383,7 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
 
   const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
   const subLetters = ['a', 'b', 'c', 'd'];
-  const displayQuestions = buildDisplayQuestions(exam);
+  const displayQuestions = buildDisplayQuestions(sanitizeExamForTake(exam));
 
   const persistDraft = () => {
     saveDraft(exam.id, {
@@ -387,7 +404,10 @@ function startQuizRunner(container, exam, studentInfo, maxScore, draft) {
           : '';
       if (q.section) lastSection = q.section;
 
-      const safeImg = sanitizeImageUrl(q.imageUrl || extractPromptImage(q.prompt));
+      const pageImage = q.pageNumber
+        ? (exam.pageAssets || []).find((page) => Number(page.number) === Number(q.pageNumber))?.imageUrl
+        : '';
+      const safeImg = sanitizeImageUrl(q.imageUrl || pageImage || extractPromptImage(q.prompt));
       const imgHtml = safeImg
         ? `<figure class="question-figure"><img src="${escapeHtml(safeImg)}" alt="Hình minh họa câu ${idx + 1}" loading="lazy"></figure>`
         : '';

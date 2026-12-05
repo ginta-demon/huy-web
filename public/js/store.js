@@ -45,7 +45,7 @@ function ensureLocalSeed() {
         description: 'Đề mẫu gồm 4 câu trắc nghiệm và 1 câu tự luận ngắn để bạn trải nghiệm ngay quy trình làm bài và chấm điểm.',
         timeLimitMinutes: 15,
         isPublished: true,
-        shuffleQuestions: true,
+        shuffleQuestions: false,
         shuffleOptions: true,
         createdAt: new Date(Date.now() - 86400000).toISOString(),
         questions: [
@@ -298,9 +298,10 @@ export async function saveExam(examData) {
     description: (examData.description || '').trim(),
     timeLimitMinutes: Number(examData.timeLimitMinutes) || 0,
     isPublished: Boolean(examData.isPublished),
-    shuffleQuestions: examData.shuffleQuestions !== false,
+    shuffleQuestions: examData.shuffleQuestions === true,
     shuffleOptions: Boolean(examData.shuffleOptions),
     questions: examData.questions || [],
+    pageAssets: Array.isArray(examData.pageAssets) ? examData.pageAssets : [],
     createdAt: examData.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };

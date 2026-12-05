@@ -479,6 +479,7 @@ function normalizeQuestion(q, idx) {
     section: String(q.section || '').trim(),
     prompt: cleanedPrompt,
     imageUrl: sanitizeImageUrl(markdownImage?.[2] || htmlImage?.[1] || fieldImage?.[1] || q.imageUrl),
+    pageNumber: Number(q.pageNumber) || 0,
     options: type === 'mcq' ? options : [],
     correctIndex:
       type === 'mcq'

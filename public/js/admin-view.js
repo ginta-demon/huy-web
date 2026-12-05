@@ -18,7 +18,7 @@ import {
   parseDocumentAnswerKeys,
   applyAnswerKey
 } from './parser.js';
-import { extractDocumentText } from './document-import.js';
+import { extractDocumentData } from './document-import.js';
 import { gradeQuestion } from './student-view.js';
 import {
   escapeHtml,
@@ -294,7 +294,7 @@ function renderExamsTab(root, exams, onReload) {
                 <span>Công khai ngay để chia sẻ cho học sinh</span>
               </label>
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; min-height:40px;">
-                <input type="checkbox" id="new-exam-shuffle-q" checked style="width:1.2rem; height:1.2rem; accent-color:var(--primary);">
+                <input type="checkbox" id="new-exam-shuffle-q" style="width:1.2rem; height:1.2rem; accent-color:var(--primary);">
                 <span>🔀 Xáo trộn thứ tự câu hỏi (chống gian lận)</span>
               </label>
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; min-height:40px;">
@@ -334,6 +334,42 @@ function renderExamsTab(root, exams, onReload) {
   const rawTextEl = document.getElementById('quiz-raw-text');
   const previewBox = document.getElementById('parse-preview-box');
   let lastFilename = '';
+  let importedPageAssets = [];
+  let parsedPageAssets = [];
+
+  function attachImportedPages(questions) {
+    if (!importedPageAssets.length) return { questions, pageAssets: [] };
+    const usedPages = new Map();
+    const normalize = (value) => String(value || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+    const attached = questions.map((question) => {
+      const prompt = normalize(question.prompt).split(/\s+/).filter(Boolean);
+      let bestPage = null;
+      let bestScore = 0;
+      importedPageAssets.forEach((page) => {
+        const pageWords = new Set(normalize(page.text).split(/\s+/).filter(Boolean));
+        const score = prompt.reduce((count, word) => count + (word.length > 2 && pageWords.has(word) ? 1 : 0), 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestPage = page;
+        }
+      });
+      if (!bestPage && importedPageAssets.length) bestPage = importedPageAssets[0];
+      if (bestPage?.number) usedPages.set(bestPage.number, bestPage);
+      return bestPage?.number ? { ...question, pageNumber: bestPage.number } : question;
+    });
+
+    const pageAssets = [...usedPages.values()].filter((page) => page.imageUrl).map((page) => ({
+      number: page.number,
+      imageUrl: page.imageUrl
+    }));
+    return { questions: attached, pageAssets };
+  }
 
   function resetExamEditor() {
     editingExamId = '';
@@ -342,12 +378,13 @@ function renderExamsTab(root, exams, onReload) {
     form.reset();
     document.getElementById('new-exam-time').value = '15';
     document.getElementById('new-exam-published').checked = true;
-    document.getElementById('new-exam-shuffle-q').checked = true;
+    document.getElementById('new-exam-shuffle-q').checked = false;
     document.getElementById('new-exam-shuffle-opt').checked = true;
     lastFilename = '';
     parsedQuestions = [];
     previewBox.style.display = 'none';
     previewBox.innerHTML = '';
+    parsedPageAssets = [];
     document.getElementById('exam-editor-heading').textContent = 'Tải lên / Tạo đề bài mới';
     document.getElementById('save-exam-btn').textContent = 'Lưu & Tạo link chia sẻ';
     document.getElementById('cancel-edit-btn').style.display = 'none';
@@ -368,12 +405,15 @@ function renderExamsTab(root, exams, onReload) {
     const file = e.target.files?.[0];
     if (!file) return;
     lastFilename = file.name;
+    importedPageAssets = [];
     try {
       const isDocument = /\.(pdf|docx?)$/i.test(file.name);
       if (isDocument) {
         previewBox.style.display = 'flex';
         previewBox.innerHTML = `<div class="alert alert-info">Đang trích xuất nội dung từ <strong>${escapeHtml(file.name)}</strong>...</div>`;
-        rawTextEl.value = await extractDocumentText(file);
+        const documentData = await extractDocumentData(file);
+        rawTextEl.value = documentData.text;
+        importedPageAssets = documentData.pages || [];
       } else {
         rawTextEl.value = await file.text();
       }
@@ -390,7 +430,14 @@ function renderExamsTab(root, exams, onReload) {
         .map((variant) => {
           try {
             const questions = applyAnswerKey(parseQuizContent(variant.text, 'batch.txt'), answerKeys[variant.code]);
-            return { code: variant.code, title: `Đề thi thử - Mã đề ${variant.code}`, text: variant.text, questions };
+            const attached = attachImportedPages(questions);
+            return {
+              code: variant.code,
+              title: `Đề thi thử - Mã đề ${variant.code}`,
+              text: variant.text,
+              questions: attached.questions,
+              pageAssets: attached.pageAssets
+            };
           } catch {
             return null;
           }
@@ -422,6 +469,9 @@ function renderExamsTab(root, exams, onReload) {
   function previewParse() {
     try {
       parsedQuestions = parseQuizContent(rawTextEl.value, lastFilename);
+      const attached = attachImportedPages(parsedQuestions);
+      parsedQuestions = attached.questions;
+      parsedPageAssets = attached.pageAssets;
       const letters = ['A', 'B', 'C', 'D'];
       const subLetters = ['a', 'b', 'c', 'd'];
       const typeLabel = {
@@ -494,7 +544,8 @@ function renderExamsTab(root, exams, onReload) {
           saved.push(await saveExam({
             ...common,
             title: item.title,
-            questions: item.questions
+            questions: item.questions,
+            pageAssets: item.pageAssets || []
           }));
         }
         showToast(`Đã lưu ${saved.length} đề thi!`);
@@ -511,6 +562,7 @@ function renderExamsTab(root, exams, onReload) {
     if (!previewParse() || !parsedQuestions.length) return;
 
     try {
+      const editingExam = editingExamId ? exams.find((exam) => exam.id === editingExamId) : null;
       const saved = await saveExam({
         id: editingExamId || undefined,
         createdAt: editingExamCreatedAt || undefined,
@@ -520,7 +572,8 @@ function renderExamsTab(root, exams, onReload) {
         isPublished: document.getElementById('new-exam-published').checked,
         shuffleQuestions: document.getElementById('new-exam-shuffle-q').checked,
         shuffleOptions: document.getElementById('new-exam-shuffle-opt').checked,
-        questions: parsedQuestions
+        questions: parsedQuestions,
+        pageAssets: parsedPageAssets.length ? parsedPageAssets : (editingExam?.pageAssets || [])
       });
       showToast(`Đã lưu đề "${saved.title}"!`);
       await onReload();

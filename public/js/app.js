@@ -2,13 +2,17 @@ import { initBackend, isCloudMode } from './store.js';
 import { renderStudentPortal } from './student-view.js';
 import { renderAdminPortal } from './admin-view.js';
 
+export const APP_VERSION = '1.1.0';
+
 async function bootstrap() {
   const modePill = document.getElementById('backend-mode-pill');
+  const versionPill = document.getElementById('app-version-pill');
   const mainEl = document.getElementById('app-main');
   const navStudent = document.getElementById('nav-student');
   const navAdmin = document.getElementById('nav-admin');
 
   await initBackend();
+  if (versionPill) versionPill.textContent = `v${APP_VERSION}`;
 
   if (isCloudMode()) {
     modePill.textContent = '☁️ Firebase Cloud (Live)';
