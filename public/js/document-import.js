@@ -2,44 +2,196 @@ const PDFJS_CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
 const MAMMOTH_CDN = 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.js';
 
 function renderOptionExpression(values, baseline) {
-  const denominator = values.filter((item) => item.y < baseline - 7);
-  const numerator = values.filter((item) => item.y >= baseline - 7);
-  const render = (items) => {
-    const sorted = [...items].sort((a, b) => a.x - b.x || b.y - a.y);
-    let output = '';
-    let pendingRoot = false;
-    for (const item of sorted) {
-      const text = item.text.trim();
-      if (!text) continue;
-      if (text === '√') {
-        pendingRoot = true;
-        continue;
-      }
-      if (item.y > baseline + 3 && item.height < 11) {
-        output += output ? `^{${text}}` : text;
-      } else if (pendingRoot) {
-        output += `\\sqrt{${text}}`;
-        pendingRoot = false;
-      } else {
-        output += text;
-      }
+  const consumed = new Set();
+  const fractions = [];
+  const denominatorItems = values.filter((item) => item.y < baseline - 6);
+
+  for (const denominatorItem of denominatorItems) {
+    if (consumed.has(denominatorItem)) continue;
+    const nearbyDenominator = denominatorItems.filter((item) =>
+      item.x >= denominatorItem.x - 12 && item.x <= denominatorItem.x + 52
+    );
+    const numerator = values.filter((item) =>
+      item.y > baseline + 3 &&
+      item.x + item.width >= denominatorItem.x - 6 &&
+      item.x <= Math.max(...nearbyDenominator.map((part) => part.x + part.width)) + 18
+    );
+    if (!numerator.length) continue;
+
+    const numeratorText = renderExpressionItems(numerator, baseline);
+    const denominatorText = renderExpressionItems(nearbyDenominator, baseline);
+    if (!numeratorText || !denominatorText) continue;
+    numerator.forEach((item) => consumed.add(item));
+    nearbyDenominator.forEach((item) => consumed.add(item));
+    fractions.push({
+      x: Math.min(...numerator.map((item) => item.x), denominatorItem.x),
+      text: `\\frac{${numeratorText}}{${denominatorText}}`
+    });
+  }
+
+  const mainItems = values.filter((item) => !consumed.has(item));
+  const parts = [];
+  let cursor = 0;
+  const sortedFractions = fractions.sort((a, b) => a.x - b.x);
+  for (const fraction of sortedFractions) {
+    const before = mainItems.filter((item) => item.x < fraction.x && item.x >= cursor);
+    const beforeText = renderExpressionItems(before, baseline);
+    if (beforeText) parts.push(beforeText);
+    parts.push(fraction.text);
+    cursor = fraction.x + 1;
+  }
+  const afterText = renderExpressionItems(mainItems.filter((item) => item.x >= cursor), baseline);
+  if (afterText) parts.push(afterText);
+  return parts.length ? `$${parts.join('')}$` : '';
+}
+
+function renderExpressionItems(items, baseline) {
+  const sorted = [...items].sort((a, b) => a.x - b.x || b.y - a.y);
+  const tokens = [];
+  let pendingRoot = false;
+  for (const item of sorted) {
+    const text = item.text.trim();
+    if (!text) continue;
+    if (text === '√') {
+      pendingRoot = true;
+      continue;
     }
-    return output.replace(/−/g, '-');
-  };
-  const numeratorText = render(numerator);
-  const denominatorText = render(denominator);
-  if (!numeratorText) return '';
-  const expression = denominatorText
-    ? `\\frac{${numeratorText}}{${denominatorText}}`
-    : numeratorText;
-  return `$${expression}$`;
+    if (item.height < 11 && item.y > baseline + 3 && tokens.length) {
+      const previous = tokens[tokens.length - 1];
+      previous.sup = `${previous.sup || ''}${text}`;
+      continue;
+    }
+    if (item.height < 11 && item.y < baseline - 3 && tokens.length) {
+      const previous = tokens[tokens.length - 1];
+      previous.sub = `${previous.sub || ''}${text}`;
+      continue;
+    }
+    if (pendingRoot) {
+      tokens.push({ text: `\\sqrt{${text}}`, x: item.x });
+      pendingRoot = false;
+    } else {
+      tokens.push({ text, x: item.x });
+    }
+  }
+  return tokens.map((token) => {
+    let value = token.text;
+    if (token.sub) value += `_{${token.sub}}`;
+    if (token.sup) value += `^{${token.sup}}`;
+    return value;
+  }).join('')
+    .replace(/[\uE000-\uF8FF]/g, '')
+    .replace(/−/g, '-')
+    .replace(/′/g, '\\prime')
+    .replace(/∞/g, '\\infty')
+    .replace(/π/g, '\\pi ')
+    .replace(/∫/g, '\\int ')
+    .replace(/≤/g, '\\le ')
+    .replace(/≥/g, '\\ge ')
+    .replace(/≠/g, '\\ne ')
+    .replace(/cos(?=[A-Za-z(])/g, '\\cos ')
+    .replace(/sin(?=[A-Za-z(])/g, '\\sin ')
+    .replace(/ln(?=[A-Za-z(])/g, '\\ln ');
+}
+
+function normalizePdfMathItems(items) {
+  const removed = new Set();
+  const additions = [];
+
+  for (const integral of items.filter((item) => item.text.trim() === '∫')) {
+    const baseline = items
+      .filter((item) =>
+        item.text.trim() &&
+        item.x > integral.x &&
+        item.x < integral.x + 45 &&
+        item.y < integral.y &&
+        item.y > integral.y - 30 &&
+        item.height >= 11
+      )
+      .sort((a, b) => Math.abs((a.y - integral.y) + 16) - Math.abs((b.y - integral.y) + 16))[0];
+    if (!baseline) continue;
+    const upper = items.filter((item) =>
+      item !== integral &&
+      item.x > integral.x + 5 &&
+      item.x <= integral.x + 28 &&
+      item.y > baseline.y + 3 &&
+      item.y <= integral.y + 8
+    );
+    const lower = items.filter((item) =>
+      item !== integral &&
+      item.x >= integral.x + 2 &&
+      item.x <= integral.x + 24 &&
+      item.y < baseline.y - 3 &&
+      item.y >= baseline.y - 16
+    );
+    if (!upper.length) continue;
+    const upperGroups = [...upper].sort((a, b) => b.y - a.y);
+    const upperText = upperGroups.length >= 2 &&
+      Math.abs(upperGroups[0].x - upperGroups[1].x) < 4 &&
+      upperGroups[0].y - upperGroups[1].y > 4
+      ? `\\frac{${upperGroups[0].text.trim()}}{${upperGroups[1].text.trim()}}`
+      : renderExpressionItems(upper, baseline.y);
+    const lowerText = renderExpressionItems(lower, baseline.y);
+    upper.forEach((item) => removed.add(item));
+    lower.forEach((item) => removed.add(item));
+    removed.add(integral);
+    additions.push({
+      ...integral,
+      x: integral.x,
+      y: baseline.y,
+      height: 13,
+      text: `\\int_{${lowerText}}^{${upperText}}`
+    });
+  }
+
+  for (const equals of items.filter((item) => item.text.trim() === '=' && !removed.has(item))) {
+    const baseline = equals.y;
+    const rightText = items.find((item) =>
+      item.y === baseline &&
+      item.x > equals.x + 15 &&
+      /\s/.test(item.text.trim()) &&
+      /[a-zà-ỹ]/i.test(item.text)
+    );
+    const right = rightText?.x || equals.x + 75;
+    const upper = items.filter((item) =>
+      !removed.has(item) &&
+      item.x > equals.x + 4 &&
+      item.x < right &&
+      item.y > baseline + 5 &&
+      item.y < baseline + 16
+    );
+    const lower = items.filter((item) =>
+      !removed.has(item) &&
+      item.x > equals.x + 4 &&
+      item.x < right &&
+      item.y < baseline - 5 &&
+      item.y > baseline - 16
+    );
+    if (!upper.length || !lower.length) continue;
+    const upperRange = [Math.min(...upper.map((item) => item.x)), Math.max(...upper.map((item) => item.x + item.width))];
+    const lowerRange = [Math.min(...lower.map((item) => item.x)), Math.max(...lower.map((item) => item.x + item.width))];
+    const overlap = Math.min(upperRange[1], lowerRange[1]) - Math.max(upperRange[0], lowerRange[0]);
+    if (overlap < 8) continue;
+    upper.forEach((item) => removed.add(item));
+    lower.forEach((item) => removed.add(item));
+    additions.push({
+      ...equals,
+      x: Math.min(...upper.map((item) => item.x)),
+      text: `\\frac{${renderExpressionItems(upper, baseline)}}{${renderExpressionItems(lower, baseline)}}`
+    });
+  }
+
+  return items.filter((item) => !removed.has(item)).concat(additions);
 }
 
 function extractPdfLines(textItems) {
   const sorted = [...textItems].sort((a, b) => b.y - a.y || a.x - b.x);
   const lines = [];
   for (const item of sorted) {
-    let line = lines.find((candidate) => Math.abs(candidate.y - item.y) <= 5);
+    let line = lines.find((candidate) =>
+      Math.abs(candidate.y - item.y) <= 12 &&
+      (!candidate.items.length ||
+        item.x <= candidate.items[candidate.items.length - 1].x + 180)
+    );
     if (!line) {
       line = { y: item.y, items: [] };
       lines.push(line);
@@ -52,34 +204,67 @@ function extractPdfLines(textItems) {
     const items = [...line.items].sort((a, b) => a.x - b.x || b.y - a.y);
     const baseline = [...items]
       .filter((item) => item.height >= 11)
-      .sort((a, b) => a.y - b.y)[0]?.y ?? line.y;
+      .map((item) => Math.round(item.y))
+      .sort((a, b) =>
+        items.filter((item) => Math.round(item.y) === b).length -
+        items.filter((item) => Math.round(item.y) === a).length
+      )[0] ?? line.y;
     const tokens = [];
 
+    const fractionItems = new Set();
+    const upperRows = items.filter((item) => item.y > baseline + 5);
+    const lowerRows = items.filter((item) => item.y < baseline - 5);
+    for (const lower of lowerRows) {
+      const upper = upperRows.find((item) =>
+        item.x + item.width >= lower.x - 8 &&
+        item.x <= lower.x + lower.width + 8
+      );
+      if (!upper) continue;
+      const numerator = upperRows
+        .filter((item) => item.x + item.width >= lower.x - 14 && item.x <= lower.x + lower.width + 14);
+      const denominator = lowerRows
+        .filter((item) => item.x + item.width >= lower.x - 14 && item.x <= lower.x + lower.width + 14);
+      numerator.forEach((item) => fractionItems.add(item));
+      denominator.forEach((item) => fractionItems.add(item));
+      tokens.push({
+        text: `\\frac{${numerator.map((item) => item.text.trim()).join('')}}{${denominator.map((item) => item.text.trim()).join('')}}`,
+        x: lower.x,
+        latex: true
+      });
+    }
+
     for (const item of items) {
+      if (fractionItems.has(item)) continue;
       const text = item.text.trim();
       if (!text) continue;
       const scriptDelta = item.y - baseline;
-      if (scriptDelta > 2.5 && item.height < 11 && tokens.length) {
+      const previousToken = tokens[tokens.length - 1];
+      const canAttachScript = previousToken &&
+        /^(?:[A-Za-z0-9πθ]|\\?[A-Za-z][^\\s]*)$/.test(previousToken.text);
+      if (scriptDelta > 2.5 && item.height < 11 && canAttachScript) {
         const previous = tokens.pop();
         previous.sup = `${previous.sup || ''}${text}`;
         tokens.push(previous);
-      } else if (scriptDelta < -2.5 && item.height < 11 && tokens.length) {
+      } else if (scriptDelta < -2.5 && item.height < 11 && canAttachScript) {
         const previous = tokens.pop();
         previous.sub = `${previous.sub || ''}${text}`;
         tokens.push(previous);
       } else {
-        tokens.push({ text });
+        tokens.push({ text, x: item.x });
       }
     }
 
     return {
       y: baseline,
       ids: items.map((item) => item.id),
-      text: tokens.map((token) => {
+      text: tokens.sort((a, b) => (a.x || 0) - (b.x || 0)).map((token) => {
         let value = token.text;
         if (token.sub) value += `_{${token.sub}}`;
         if (token.sup) value += `^{${token.sup}}`;
-        return token.sub || token.sup ? `$${value}$` : value;
+        return token.sub || token.sup || token.latex ||
+          /\\(?:frac|int|sqrt|pi|infty|cos|sin|log|ln)/.test(value)
+          ? `$${value}$`
+          : value;
       }).join(' ')
     };
   });
@@ -124,18 +309,6 @@ function extractStructuredOptions(textItems) {
       values.forEach((value) => rowExcluded.add(value.id));
       rowExcluded.add(label.id);
 
-      const top = values.filter((value) => value.y > label.y + 3);
-      const bottom = values.filter((value) => value.y < label.y - 3);
-      const middle = values.filter((value) => Math.abs(value.y - label.y) <= 3);
-      const inline = middle.map((value) => value.text.trim()).join(' ');
-      if (!values.some((item) => item.text.trim() === '√') &&
-          top.length && bottom.length && Math.min(...top.map((item) => item.y - label.y)) >= 7 &&
-          Math.min(...bottom.map((item) => label.y - item.y)) >= 7) {
-        const numerator = top.map((value) => value.text.trim()).join('');
-        const denominator = bottom.map((value) => value.text.trim()).join('');
-        const suffix = inline ? ` ${inline}` : '';
-        return `${label.text.trim()} $\\frac{${numerator}}{${denominator}}$${suffix}`;
-      }
       const expression = renderOptionExpression(values, label.y);
       return `${label.text.trim()} ${expression}`.trim();
     });
@@ -329,7 +502,7 @@ export async function extractPdfData(file, onProgress = () => {}) {
     const page = await pdf.getPage(pageNumber);
     const content = await page.getTextContent();
     const rows = new Map();
-    const textItems = [];
+    const rawTextItems = [];
 
     for (const [itemIndex, item] of content.items.entries()) {
       if (!item.str) continue;
@@ -340,7 +513,7 @@ export async function extractPdfData(file, onProgress = () => {}) {
         x: item.transform[4],
         text: item.str
       });
-      textItems.push({
+      rawTextItems.push({
         id: itemIndex,
         x: item.transform[4],
         y: item.transform[5],
@@ -349,6 +522,7 @@ export async function extractPdfData(file, onProgress = () => {}) {
         height: Math.abs(item.height || item.transform[3] || 12)
       });
     }
+    const textItems = normalizePdfMathItems(rawTextItems);
 
     const structuredOptions = extractStructuredOptions(textItems);
     const pageLines = extractPdfLines(textItems)

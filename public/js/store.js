@@ -46,7 +46,7 @@ function ensureLocalSeed() {
         timeLimitMinutes: 15,
         isPublished: true,
         shuffleQuestions: false,
-        shuffleOptions: true,
+        shuffleOptions: false,
         createdAt: new Date(Date.now() - 86400000).toISOString(),
         questions: [
           {

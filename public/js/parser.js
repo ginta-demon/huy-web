@@ -408,15 +408,78 @@ function parseSingleTextBlock(lines, section, idx) {
   }
 
   if (/(?:hình|đồ\s*thị|biểu\s+đồ|bảng\s+biến\s+thiên)/i.test(prompt)) {
+    const hadRoot = /√/.test(prompt);
     prompt = prompt
       .split(/\r?\n/)
-      .filter((line) => !/^\s*(?:[xyO]|[−-]?\d+(?:[.,]\d+)?|\(\s*[−-]?\d+(?:[.,]\d+)?\s*;\s*[−-]?\d+(?:[.,]\d+)?\s*\))\s*$/i.test(line))
+      .filter((line) => {
+        const compact = line.replace(/\s/g, '');
+        return !/^(?:[xyO=√²⁰¹²³⁴⁵⁶⁷⁸⁹$\\{}^]+|[−-]?\d+(?:[.,]\d+)?|\([−-]?\d+(?:[.,]\d+)?;[−-]?\d+(?:[.,]\d+)?\))$/i.test(compact);
+      })
       .map((line) => line
         .replace(/\s+[xyO]\s*$/i, '')
         .replace(/([?!.])\s+[−-]?\d+(?:[.,]\d+)?\s*$/, '$1'))
       .join('\n')
       .trim();
+    if (hadRoot) {
+      prompt = prompt
+        .replace(/√\s*√\s*/g, '')
+        .replace(/\n\s*y\s*=\s*(?=\n|$)/g, '')
+        .replace(/giới hạn bởi\s+y\s*=\s*x\b/i, 'giới hạn bởi $y=\\sqrt{x}$');
+    }
+    prompt = prompt
+      .replace(/^\s*[√\s]+\s*$/gm, '')
+      .replace(/\n\s*[xyO]\s*=\s*(?=\n|$)/g, '')
+      .replace(/\n\s*\d+(?:[.,]\d+)?\s*$/g, '')
+      .trim();
   }
+
+  prompt = prompt
+    .replace(
+      /\$\\?log_\{a\}\$\s*\(\s*\$a\^\{2\}\$\s*√\s*3\s*a\s*\)/gi,
+      '$\\log_{a}\\left(a^2\\sqrt[3]{a}\\right)$'
+    )
+    .replace(/\$\s*log_\{([^}]+)\}\s*\$/g, '$\\log_{$1}$')
+    .replace(/\$\\?sqrt\s*\^\{\d+\}\$/g, '')
+    .replace(
+      /(\$\\int_[^$]+\$)\s*\(\s*(.*?)\s*\)\s*dx/gi,
+      (_match, integral, expression) =>
+        `${integral.slice(0, -1)}\\left(${expression
+          .replace(/π/g, '\\pi')
+          .replace(/\bcos\b/g, '\\cos')
+          .replace(/\bsin\b/g, '\\sin')
+          .replace(/\s+/g, '')}\\right)\\,dx$`
+    )
+    .replace(
+      /(\$\\int_[^$]+\$)\s*([A-Za-z])\s*\(\s*([A-Za-z])\s*\)\s*dx/gi,
+      (_match, integral, fn, variable) =>
+        `${integral.slice(0, -1)}${fn}(${variable})\\,dx$`
+    )
+    .replace(
+      /(\$\\int_[^$]+\$)\s*\[\s*(.*?)\s*\]\s*dx/gi,
+      (_match, integral, expression) =>
+        `${integral.slice(0, -1)}\\left[${expression
+          .replace(/\s+/g, '')
+          .replace(/\(/g, '(')
+          .replace(/\)/g, ')')}\\right]\\,dx$`
+    )
+    .replace(
+      /(?<![A-Za-z$])([A-Za-z])\s*=\s*(\$[^$]+\$)/g,
+      (_match, variable, math) => `$${variable}=${math.slice(1, -1)}$`
+    )
+    .replace(
+      /(?<![$A-Za-z])([A-Za-z])\s*=\s*([−-]?\d+(?:[.,]\d+)?)(?![^$]*\$)/g,
+      (_match, variable, value) => `$${variable}=${value.replace(',', '.')}$`
+    )
+    .replace(/π(?=[^$]*\$)/g, '\\pi ')
+    .replace(/\$([^$]+)\$/g, (_match, expression) =>
+      `$${expression
+        .replace(/−/g, '-')
+        .replace(/\\cosx/g, '\\cos x')
+        .replace(/\\sinx/g, '\\sin x')
+        .replace(/a\s*̸\s*=\s*1/g, 'a\\ne1')}$`
+    )
+    .replace(/a\s*>\s*0\s*,\s*a\s*̸\s*=\s*1/g, '$a>0,\\ a\\ne1$')
+    .replace(/\s{2,}/g, ' ');
 
   return normalizeQuestion(
     {
@@ -474,7 +537,10 @@ export function extractPromptImage(text) {
 function normalizeQuestion(q, idx) {
   const validTypes = ['mcq', 'true_false', 'short_answer', 'essay'];
   const type = validTypes.includes(q.type) ? q.type : 'mcq';
-  const options = Array.isArray(q.options) ? q.options.map((o) => String(o).trim()).filter(Boolean) : [];
+  const rawOptions = Array.isArray(q.options)
+    ? q.options.map((o) => String(o).trim()).filter(Boolean)
+    : [];
+  const options = [...new Set(rawOptions)];
   const promptText = stripAnswerMetadata(q.prompt);
   const rawPrompt = String(q.prompt || '');
   const markdownImage = rawPrompt.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+)\)/i);

@@ -298,7 +298,7 @@ function renderExamsTab(root, exams, onReload) {
                 <span>🔀 Xáo trộn thứ tự câu hỏi (chống gian lận)</span>
               </label>
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; min-height:40px;">
-                <input type="checkbox" id="new-exam-shuffle-opt" checked style="width:1.2rem; height:1.2rem; accent-color:var(--primary);">
+                <input type="checkbox" id="new-exam-shuffle-opt" style="width:1.2rem; height:1.2rem; accent-color:var(--primary);">
                 <span>🔀 Xáo trộn thứ tự đáp án A/B/C/D</span>
               </label>
             </div>
@@ -384,7 +384,7 @@ function renderExamsTab(root, exams, onReload) {
     document.getElementById('new-exam-time').value = '15';
     document.getElementById('new-exam-published').checked = true;
     document.getElementById('new-exam-shuffle-q').checked = false;
-    document.getElementById('new-exam-shuffle-opt').checked = true;
+    document.getElementById('new-exam-shuffle-opt').checked = false;
     lastFilename = '';
     parsedQuestions = [];
     previewBox.style.display = 'none';
@@ -654,7 +654,7 @@ function renderExamsTab(root, exams, onReload) {
       document.getElementById('new-exam-time').value = String(ex.timeLimitMinutes || 0);
       document.getElementById('new-exam-published').checked = ex.isPublished !== false;
       document.getElementById('new-exam-shuffle-q').checked = ex.shuffleQuestions !== false;
-      document.getElementById('new-exam-shuffle-opt').checked = ex.shuffleOptions !== false;
+      document.getElementById('new-exam-shuffle-opt').checked = ex.shuffleOptions === true;
       document.getElementById('quiz-file-input').value = '';
       rawTextEl.value = serializeQuestionsAsText(ex.questions || []);
       lastFilename = 'exam-edit.txt';
