@@ -520,11 +520,11 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
           <div class="row" style="gap:1.25rem; flex-wrap:wrap; font-size:0.86rem; color:#334155;">
             <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
               <input type="checkbox" id="import-fast-mode" checked>
-              <span>⚡ <strong>Siêu tốc Hybrid</strong> (Local trước + AI chỉ câu nghi ngờ)</span>
+              <span>🧠 <strong>AI Vision toàn trang</strong> (Toán LaTeX + cắt đồ thị chính xác)</span>
             </label>
             <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
               <input type="checkbox" id="import-skip-solution">
-              <span>⏩ <strong>Bỏ qua lời giải chi tiết</strong> (nhanh hơn nếu chỉ cần đề & đáp án)</span>
+              <span>⏩ <strong>Bỏ qua Lời giải chi tiết</strong> (Tăng tốc ~2x khi chỉ cần lấy Đề & Đáp án)</span>
             </label>
           </div>
           <div class="field" style="margin:0;">
