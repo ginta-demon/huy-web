@@ -30,6 +30,19 @@ const FAST_MODELS_PRIORITY = [
   'gemini-2.5-flash-lite'
 ];
 
+function orderModelsByPreference(candidates, fastMode = true) {
+  const set = new Set(candidates || []);
+  const priority = fastMode ? FAST_MODELS_PRIORITY : PREFERRED_VISION_MODELS;
+  const ordered = [];
+  for (const model of priority) {
+    if (set.has(model)) ordered.push(model);
+  }
+  for (const model of candidates || []) {
+    if (!ordered.includes(model)) ordered.push(model);
+  }
+  return ordered;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1093,7 +1106,10 @@ async function renderPdfPageCanvas(pdfDoc, pageNumber, scale = 2.0) {
 async function verifyPdfQuestionsWithAI(pdfFile, apiKey, localQuestions, existingPdfPages, onProgress = () => {}, opts = {}) {
   if (!window.pdfjsLib) throw new Error('Thư viện PDF.js chưa được nạp.');
 
-  const candidateModels = await resolveGeminiVisionCandidates(apiKey);
+  const candidateModels = orderModelsByPreference(
+    await resolveGeminiVisionCandidates(apiKey),
+    opts.fastMode !== false
+  );
   const pdfDoc = await window.pdfjsLib.getDocument({ data: await pdfFile.arrayBuffer() }).promise;
   const totalPages = pdfDoc.numPages;
   const uncertain = (localQuestions || []).filter((question) => {
@@ -1142,8 +1158,12 @@ async function verifyPdfQuestionsWithAI(pdfFile, apiKey, localQuestions, existin
 
   const verified = new Map();
   const batchSize = opts.fastMode === false ? 1 : 2;
+  const batches = [];
   for (let index = 0; index < targetPages.length; index += batchSize) {
-    const batchPages = targetPages.slice(index, index + batchSize);
+    batches.push(targetPages.slice(index, index + batchSize));
+  }
+
+  await runWithConcurrency(batches, opts.fastMode === false ? 1 : 4, async (batchPages, batchIndex) => {
     const parts = [];
     const canvases = [];
 
@@ -1178,7 +1198,7 @@ Trả về JSON ARRAY. Giữ đúng number/type/options. Chỉ sửa công thứ
       }`
     });
 
-    const pct = 65 + Math.round(((index + batchPages.length) / targetPages.length) * 30);
+    const pct = 65 + Math.round(((batchIndex * batchSize + batchPages.length) / targetPages.length) * 30);
     onProgress(`AI xác minh câu/hình trang ${batchPages.join('-')}...`, Math.min(96, pct));
 
     try {
@@ -1213,7 +1233,7 @@ Trả về JSON ARRAY. Giữ đúng number/type/options. Chỉ sửa công thứ
     } catch (error) {
       console.warn('Targeted Gemini verification skipped batch:', error);
     }
-  }
+  });
 
   const merged = localQuestions.map((question) => {
     const patch = verified.get(Number(question.number));

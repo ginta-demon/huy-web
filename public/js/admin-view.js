@@ -646,8 +646,21 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
           draft.title = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
         }
         draft.questions.push(...importedQuestions);
-        updateProgressBar(`Hoàn tất 100%! Đã nạp xong ${importedQuestions.length} câu hỏi.`, 100);
-        showToast(`Đã import xong ${importedQuestions.length} câu hỏi!`, 'success');
+        const meta = result?.meta || {};
+        const missingNumbers = Array.isArray(meta.missingNumbers) ? meta.missingNumbers : [];
+        if (missingNumbers.length) {
+          updateProgressBar(
+            `Đã nạp ${importedQuestions.length}/${meta.expectedCount || importedQuestions.length} câu. Còn thiếu: Câu ${missingNumbers.join(', ')}.`,
+            100
+          );
+          showToast(
+            `Đã import ${importedQuestions.length} câu. Còn thiếu Câu ${missingNumbers.join(', ')}; có thể kiểm tra/thêm tay.`,
+            'info'
+          );
+        } else {
+          updateProgressBar(`Hoàn tất 100%! Đã nạp xong ${importedQuestions.length} câu hỏi.`, 100);
+          showToast(`Đã import xong ${importedQuestions.length} câu hỏi!`, 'success');
+        }
         await new Promise((r) => setTimeout(r, 650));
         renderEditorTab(tabContainer, rootContainer, admin);
       }
