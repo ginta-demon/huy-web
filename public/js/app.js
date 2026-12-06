@@ -3,7 +3,7 @@ import { renderStudentPortal } from './student-view.js';
 import { renderAdminPortal } from './admin-view.js';
 import { escapeHtml } from './ui-helpers.js';
 
-export const APP_VERSION = '1.1.12';
+export const APP_VERSION = '1.1.13';
 
 function getMainContainer() {
   return (
@@ -67,6 +67,8 @@ async function bootstrap() {
 
   await initBackend();
   syncModeBadge();
+  const versionPill = document.getElementById('app-version-pill');
+  if (versionPill) versionPill.textContent = `v${APP_VERSION}`;
   await handleRoute();
 }
 

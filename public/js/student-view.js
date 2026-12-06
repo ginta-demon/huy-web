@@ -20,6 +20,83 @@ let studentSession = {
   resultSummary: null
 };
 
+const STUDENT_DRAFT_PREFIX = 'huyquiz_answer_draft_v1_';
+
+function saveStudentDraft(examId) {
+  if (!examId) return;
+  try {
+    localStorage.setItem(`${STUDENT_DRAFT_PREFIX}${examId}`, JSON.stringify({
+      answers: studentSession.answers,
+      remainingSeconds: studentSession.remainingSeconds,
+      elapsedSeconds: studentSession.elapsedSeconds,
+      studentName: studentSession.studentName,
+      studentClass: studentSession.studentClass,
+      updatedAt: Date.now()
+    }));
+  } catch {
+    // LocalStorage là tối ưu; không chặn làm bài nếu bị đầy.
+  }
+}
+
+function loadStudentDraft(examId) {
+  try {
+    return JSON.parse(localStorage.getItem(`${STUDENT_DRAFT_PREFIX}${examId}`) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function clearStudentDraft(examId) {
+  if (examId) localStorage.removeItem(`${STUDENT_DRAFT_PREFIX}${examId}`);
+}
+
+function countAnsweredQuestions(questions, answers) {
+  let answered = 0;
+  (questions || []).forEach((question) => {
+    const value = answers?.[question.id];
+    if (question.type === 'true_false') {
+      if (value && typeof value === 'object') {
+        const itemCount = Array.isArray(question.subItems) ? question.subItems.length : 0;
+        if (itemCount > 0 && Object.keys(value).length >= itemCount) answered++;
+      }
+      return;
+    }
+    if (value !== undefined && value !== null && String(value).trim() !== '') answered++;
+  });
+  return answered;
+}
+
+function updateExamProgressUi(container) {
+  const exam = studentSession.activeExam;
+  const questions = exam?.questions || [];
+  if (!exam) return;
+  const answered = countAnsweredQuestions(questions, studentSession.answers);
+  const remaining = Math.max(0, questions.length - answered);
+  const progressText = container.querySelector('#exam-progress-text');
+  const progressBar = container.querySelector('#exam-progress-bar');
+  const remainingText = container.querySelector('#exam-progress-remaining');
+  if (progressText) progressText.textContent = `Đã làm: ${answered}/${questions.length} câu`;
+  if (remainingText) remainingText.textContent = remaining ? `Còn ${remaining} câu` : 'Đã làm đủ';
+  if (progressBar) progressBar.style.width = `${questions.length ? (answered / questions.length) * 100 : 0}%`;
+
+  container.querySelectorAll('[data-progress-question]').forEach((dot) => {
+    const index = Number(dot.dataset.progressQuestion);
+    const question = questions[index];
+    if (!question) return;
+    const value = studentSession.answers?.[question.id];
+    let isAnswered = false;
+    if (question.type === 'true_false') {
+      if (value && typeof value === 'object') {
+        const itemCount = Array.isArray(question.subItems) ? question.subItems.length : 0;
+        isAnswered = itemCount > 0 && Object.keys(value).length >= itemCount;
+      }
+    } else {
+      isAnswered = value !== undefined && value !== null && String(value).trim() !== '';
+    }
+    dot.classList.toggle('is-answered', isAnswered);
+  });
+}
+
 /**
  * Hàm chấm điểm chuẩn hóa cho từng câu hỏi (dùng chung cho cả Student & Admin)
  */
@@ -226,15 +303,24 @@ async function renderExamListScreen(container) {
     const questionsList = fullExam.shuffleQuestions
       ? [...fullExam.questions].sort(() => Math.random() - 0.5)
       : [...fullExam.questions];
+    const draft = loadStudentDraft(pendingExamId);
+    const restoredAnswers = draft?.answers && typeof draft.answers === 'object'
+      ? draft.answers
+      : {};
+    const remainingSeconds =
+      draft && draft.remainingSeconds !== undefined
+        ? draft.remainingSeconds
+        : (Number(fullExam.durationMinutes) || 60) * 60;
+    const elapsedSeconds = draft?.elapsedSeconds || 0;
 
     studentSession = {
       view: 'taking',
       activeExam: { ...fullExam, questions: questionsList },
       studentName: sName,
       studentClass: sClass,
-      answers: {},
-      remainingSeconds: (Number(fullExam.durationMinutes) || 60) * 60,
-      elapsedSeconds: 0,
+      answers: restoredAnswers,
+      remainingSeconds,
+      elapsedSeconds,
       timerId: null,
       resultSummary: null
     };
@@ -249,6 +335,24 @@ function renderExamTakingScreen(container) {
 
   container.innerHTML = `
     <div class="stack">
+      <div class="card exam-progress-card" id="exam-progress-card">
+        <div class="row-between" style="gap:0.75rem; flex-wrap:wrap;">
+          <div>
+            <strong id="exam-progress-text">Đã làm: 0/${questions.length} câu</strong>
+            <div class="muted" id="exam-progress-remaining" style="font-size:0.82rem;">Còn ${questions.length} câu</div>
+          </div>
+          <div class="exam-progress-track" aria-hidden="true">
+            <div id="exam-progress-bar" class="exam-progress-bar"></div>
+          </div>
+        </div>
+        <div class="exam-question-nav" aria-label="Bảng điều hướng câu hỏi">
+          ${questions.map((_, index) => `
+            <button type="button" class="exam-progress-dot" data-progress-question="${index}" data-jump-question="${index}">
+              ${index + 1}
+            </button>
+          `).join('')}
+        </div>
+      </div>
       <div class="card row-between" style="position:sticky; top:64px; z-index:30; background:#ffffff; border:2px solid #bfdbfe; flex-wrap:wrap; gap:0.75rem;">
         <div>
           <h2 style="margin:0; font-size:1.15rem;">${escapeHtml(exam.title)}</h2>
@@ -280,12 +384,23 @@ function renderExamTakingScreen(container) {
 
   const qListEl = container.querySelector('#student-questions-list');
   renderMath(qListEl);
+  updateExamProgressUi(container);
+
+  container.querySelectorAll('[data-jump-question]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const index = Number(button.dataset.jumpQuestion);
+      const card = qListEl.querySelectorAll('.card')[index];
+      card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
 
   // Lắng nghe câu trả lời của học sinh
   qListEl.querySelectorAll('.stu-mc-radio').forEach((radio) => {
     radio.addEventListener('change', () => {
       if (radio.checked) {
         studentSession.answers[radio.dataset.qid] = radio.value;
+        saveStudentDraft(exam.id);
+        updateExamProgressUi(container);
       }
     });
   });
@@ -299,12 +414,16 @@ function renderExamTakingScreen(container) {
         studentSession.answers[qid] = {};
       }
       studentSession.answers[qid][subKey] = radio.value === 'true';
+      saveStudentDraft(exam.id);
+      updateExamProgressUi(container);
     });
   });
 
   qListEl.querySelectorAll('.stu-short-input, .stu-essay-input').forEach((inp) => {
     inp.addEventListener('input', () => {
       studentSession.answers[inp.dataset.qid] = inp.value;
+      saveStudentDraft(exam.id);
+      updateExamProgressUi(container);
     });
   });
 
@@ -314,6 +433,9 @@ function renderExamTakingScreen(container) {
   studentSession.timerId = setInterval(() => {
     studentSession.remainingSeconds--;
     studentSession.elapsedSeconds++;
+    if (studentSession.elapsedSeconds % 5 === 0) {
+      saveStudentDraft(exam.id);
+    }
     if (timerEl) {
       timerEl.textContent = `⏱️ ${formatDuration(studentSession.remainingSeconds)}`;
       if (studentSession.remainingSeconds <= 300) {
@@ -329,15 +451,12 @@ function renderExamTakingScreen(container) {
   }, 1000);
 
   const handleConfirmSubmit = () => {
-    const answeredCount = Object.keys(studentSession.answers).filter((k) => {
-      const v = studentSession.answers[k];
-      if (typeof v === 'object' && v !== null) return Object.keys(v).length > 0;
-      return String(v || '').trim().length > 0;
-    }).length;
+    const answeredCount = countAnsweredQuestions(questions, studentSession.answers);
+    updateExamProgressUi(container);
 
     const msg =
       answeredCount < questions.length
-        ? `Bạn mới trả lời ${answeredCount}/${questions.length} câu hỏi. Bạn có chắc chắn muốn nộp bài ngay không?`
+        ? `Bạn mới làm ${answeredCount}/${questions.length} câu. Còn ${questions.length - answeredCount} câu chưa hoàn thành. Bạn có chắc chắn muốn nộp bài ngay không?`
         : 'Bạn đã trả lời tất cả câu hỏi. Xác nhận nộp bài ngay?';
 
     if (confirm(msg)) finalizeExamSubmission(container);
@@ -348,6 +467,7 @@ function renderExamTakingScreen(container) {
   container.querySelector('#btn-exit-exam').addEventListener('click', () => {
     if (!confirm('Thoát bây giờ sẽ hủy kết quả đang làm. Bạn có chắc không?')) return;
     stopActiveTimer();
+    saveStudentDraft(exam.id);
     studentSession.view = 'list';
     studentSession.activeExam = null;
     renderStudentPortal(container);
@@ -443,6 +563,7 @@ async function finalizeExamSubmission(container) {
   stopActiveTimer();
   const exam = studentSession.activeExam;
   const questions = exam.questions || [];
+  clearStudentDraft(exam.id);
 
   let totalScore = 0;
   let maxScore = 0;

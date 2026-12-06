@@ -104,6 +104,54 @@
       opacity: 0.35;
       transform: scale(0.82);
     }
+
+    .exam-progress-card {
+      position: sticky;
+      top: 4rem;
+      z-index: 29;
+      border: 1px solid #bfdbfe;
+    }
+
+    .exam-progress-track {
+      width: min(360px, 40vw);
+      height: 9px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: #e2e8f0;
+    }
+
+    .exam-progress-bar {
+      width: 0;
+      height: 100%;
+      border-radius: 999px;
+      background: #2563eb;
+      transition: width 0.25s ease;
+    }
+
+    .exam-question-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-top: 0.65rem;
+    }
+
+    .exam-progress-dot {
+      width: 34px;
+      height: 34px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      background: #fff;
+      color: #334155;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .exam-progress-dot.is-answered {
+      border-color: #16a34a;
+      background: #dcfce7;
+      color: #166534;
+    }
   }
   
   .loading-spinner {
