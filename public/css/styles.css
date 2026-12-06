@@ -70,6 +70,41 @@
   flex-direction: column;
   gap: 0.125rem;
   }
+
+  .active-import-warning {
+    position: fixed;
+    right: 1rem;
+    top: 5rem;
+    z-index: 1200;
+    max-width: min(420px, calc(100vw - 2rem));
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.8rem 1rem;
+    border: 1px solid #f59e0b;
+    border-radius: 10px;
+    background: #fffbeb;
+    color: #92400e;
+    box-shadow: 0 12px 30px rgb(15 23 42 / 0.18);
+    font-size: 0.86rem;
+  }
+
+  .active-import-warning-dot {
+    width: 10px;
+    height: 10px;
+    flex: 0 0 auto;
+    margin-top: 0.35rem;
+    border-radius: 999px;
+    background: #f59e0b;
+    animation: active-import-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes active-import-pulse {
+    50% {
+      opacity: 0.35;
+      transform: scale(0.82);
+    }
+  }
   
   .loading-spinner {
   width: 1.5rem;
