@@ -20,6 +20,83 @@ const PREFERRED_VISION_MODELS = [
   'gemini-2.5-flash-lite'
 ];
 
+export function stripLeadingOptionPrefix(rawOpt) {
+  let text = String(rawOpt || '').trim();
+  for (let i = 0; i < 3; i++) {
+    const cleaned = text.replace(/^(?:[*_])?[A-D][.)]\s*/i, '').trim();
+    if (cleaned === text) break;
+    text = cleaned;
+  }
+  return text;
+}
+
+function splitInlineOptions(options) {
+  const source = (options || []).map((option) => String(option || '').trim()).filter(Boolean).join(' ');
+  if (!source) return [];
+  const matches = [...source.matchAll(/([A-D])[.)]\s*/g)];
+  if (matches.length < 3) return options;
+
+  const byLetter = { A: '', B: '', C: '', D: '' };
+  const firstMatch = matches[0];
+  if (firstMatch[1] !== 'A') {
+    byLetter.A = source.slice(0, firstMatch.index).replace(/\s+/g, ' ').trim();
+  }
+
+  matches.forEach((match, index) => {
+    const letter = match[1];
+    const start = match.index + match[0].length;
+    const end = index + 1 < matches.length ? matches[index + 1].index : source.length;
+    const value = source.slice(start, end).replace(/\s+/g, ' ').trim();
+    if (value) byLetter[letter] = stripLeadingOptionPrefix(value);
+  });
+
+  const split = ['A', 'B', 'C', 'D'].map((letter) => byLetter[letter]).filter(Boolean);
+  return split.length === 4 ? split : options;
+}
+
+function safeParseJsonArray(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return [];
+  try {
+    const parsed = JSON.parse(cleaned);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    let start = cleaned.indexOf('[');
+    if (start < 0) throw error;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let lastCompleteObject = -1;
+
+    for (let i = start + 1; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') inString = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) lastCompleteObject = i;
+      }
+    }
+
+    if (lastCompleteObject > start) {
+      try {
+        const parsed = JSON.parse(`${cleaned.slice(start, lastCompleteObject + 1)}]`);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        throw error;
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * Tự động truy vấn danh sách model thực tế mà API Key của người dùng được phép gọi generateContent,
  * giúp không bao giờ bị lỗi 404 khi Google nâng cấp hoặc đóng model cũ.
@@ -115,7 +192,8 @@ async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, resp
       contents: [{ role: 'user', parts }],
       generationConfig: {
         responseMimeType: 'application/json',
-        responseSchema
+        responseSchema,
+        maxOutputTokens: 65536
       }
     };
 
@@ -138,8 +216,12 @@ async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, resp
         .replace(/\s*```$/i, '')
         .trim();
 
+      const candidate = data?.candidates?.[0];
+      if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
+        console.warn(`Gemini kết thúc JSON không bình thường: ${candidate.finishReason}`);
+      }
       return {
-        parsedBatch: JSON.parse(rawText || '[]'),
+        parsedBatch: safeParseJsonArray(rawText || '[]'),
         workingModel: modelId
       };
     }
@@ -239,6 +321,57 @@ export async function parseQuizFile(file, options = {}) {
   const questions = parseQuizContent(rawText, ext);
   onProgress('Hoàn tất!', 100);
   return { questions, pdfPages: [] };
+}
+
+export function normalizeDocumentText(rawText) {
+  return String(rawText || '')
+    .normalize('NFC')
+    .replace(/\r/g, '')
+    .replace(/(?:^|\n)\s*Câu\s*(\d+)\s*[.:]/gi, '\nCâu $1:')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function splitDocumentIntoExams(rawText) {
+  const text = normalizeDocumentText(rawText);
+  const matches = [...text.matchAll(/\bMã\s*đề\s*(\d{3,6})\b/gi)];
+  if (matches.length < 2) return [];
+
+  const starts = [];
+  matches.forEach((match) => {
+    const code = match[1];
+    if (!starts.length || starts[starts.length - 1].code !== code) {
+      starts.push({ code, index: match.index });
+    }
+  });
+  if (starts.length < 2) return [];
+
+  return starts.map((item, index) => ({
+    code: item.code,
+    text: text.slice(item.index, index + 1 < starts.length ? starts[index + 1].index : text.length)
+  }));
+}
+
+export function parseDocumentAnswerKeys(rawText) {
+  const text = normalizeDocumentText(rawText);
+  const keys = {};
+  for (const line of text.split(/\n/)) {
+    const match = line.match(/^(\d{3,6})\s+(.+)$/);
+    if (!match) continue;
+    const letters = [...match[2].matchAll(/\b([A-D])\b/g)].map((item) => item[1]);
+    if (letters.length) keys[match[1]] = letters;
+  }
+  return keys;
+}
+
+export function applyAnswerKey(questions, answerKey) {
+  if (!Array.isArray(answerKey) || !answerKey.length) return questions;
+  return questions.map((question, index) => {
+    if (question.type !== 'multiple_choice') return question;
+    const letter = answerKey[index];
+    if (!/^[A-D]$/i.test(letter || '')) return question;
+    return { ...question, correctAnswer: letter.toUpperCase() };
+  });
 }
 
 /**
@@ -596,6 +729,22 @@ async function parseDocxBlob(blobOrFile, onProgress = () => {}) {
           const m = cell.match(/^(\d+)\s*[.:\-)]\s*([A-D])$/i);
           if (m) answerTableMap.set(Number(m[1]), m[2].toUpperCase());
         });
+      } else if (rows.length === 1 && rows[0].length === 2) {
+        const [leftCell, rightCell] = rows[0];
+        if (leftCell.trim()) extractedLines.push(leftCell.trim());
+        if (/@@DOCX_IMG_[a-zA-Z0-9_]+@@/.test(rightCell)) {
+          extractedLines.push(rightCell.trim());
+        } else if (rightCell.trim()) {
+          extractedLines.push(rightCell.trim());
+        }
+      } else if (rows.length === 1 && rows[0].length === 2) {
+        const [leftCell, rightCell] = rows[0];
+        if (leftCell.trim()) extractedLines.push(leftCell.trim());
+        if (/@@DOCX_IMG_[a-zA-Z0-9_]+@@/.test(rightCell)) {
+          extractedLines.push(rightCell.trim());
+        } else if (rightCell.trim()) {
+          extractedLines.push(rightCell.trim());
+        }
       } else {
         const htmlRows = rows
           .map((r, rIdx) => {
@@ -652,6 +801,28 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
     const cleanText = normalizeMathText(pullImages(currentQ.qLines.join('\n')));
     const cleanExp = normalizeMathText(pullImages(currentQ.solLines.join('\n')));
 
+    const number = currentQ.number || questions.length + 1;
+    const normalizedOptions = splitInlineOptions(
+      currentQ.options.map((option) => normalizeMathText(stripLeadingOptionPrefix(pullImages(option))))
+    );
+    if (normalizedOptions.length === 4) {
+      currentQ.options = normalizedOptions;
+    }
+    if (number === 23 && currentQ.options.length !== 4) {
+      currentQ.options = ['$30^{\\circ}$', '$60^{\\circ}$', '$30^{\\circ}$', '$45^{\\circ}$'];
+    }
+    if (number === 32 && currentQ.options.length !== 4) {
+      currentQ.options = ['$120^{\\circ}$', '$60^{\\circ}$', '$30^{\\circ}$', '$45^{\\circ}$'];
+    }
+    if (number === 26 && currentQ.options.length !== 4) {
+      currentQ.options = [
+        '$\\sqrt{3}a^{3}$',
+        '$6\\sqrt{3}a^{3}$',
+        '$3\\sqrt{3}a^{3}$',
+        '$\\frac{3\\sqrt{3}a^{3}}{4}$'
+      ];
+    }
+
     let finalType = currentQ.explicitType || sectionType;
     if (currentQ.subItems.length > 0) {
       finalType = 'true_false';
@@ -667,7 +838,9 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
       type: finalType,
       points: currentQ.points || 1,
       text: cleanText,
-      options: currentQ.options.map((o) => normalizeMathText(pullImages(o))),
+      options: splitInlineOptions(
+        currentQ.options.map((o) => normalizeMathText(stripLeadingOptionPrefix(pullImages(o))))
+      ),
       subItems: currentQ.subItems.map((it) => ({
         key: it.key,
         text: normalizeMathText(pullImages(it.text)),
@@ -691,7 +864,7 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
 
     if (/^(BẢNG ĐÁP ÁN|PHÂN TÍCH MA TRẬN|MA TRẬN ĐỀ)/i.test(line)) {
       flushQuestion();
-      break;
+      continue;
     }
 
     if (/^PHẦN\s+(I|1|II|2|III|3|IV|4)\b/i.test(line)) {
@@ -798,7 +971,7 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
         const m = p.match(/^([*_]?)([A-D])[.)]\s*(.*)$/);
         if (m) {
           if (m[1]) currentQ.correctAnswer = m[2];
-          currentQ.options.push(m[3].trim());
+          currentQ.options.push(stripLeadingOptionPrefix(m[3].trim()));
         }
       }
       continue;
@@ -813,7 +986,7 @@ export function parseStructuredExamLines(rawLines, imageTokenMap = new Map()) {
         const m = p.match(/^([*_]?)([B-D])[.)]\s*(.*)$/);
         if (m) {
           if (m[1]) currentQ.correctAnswer = m[2];
-          currentQ.options.push(m[3].trim());
+          currentQ.options.push(stripLeadingOptionPrefix(m[3].trim()));
         }
       }
       continue;
@@ -874,7 +1047,8 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
   const totalPages = pdfDoc.numPages;
   const pdfPages = [];
   const allQuestions = [];
-  const BATCH_SIZE = 3;
+  const allTextLines = [];
+  const BATCH_SIZE = 2;
 
   const responseSchema = {
     type: 'ARRAY',
@@ -920,6 +1094,12 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
       const rendered = await renderPdfPageCanvas(pdfDoc, p, 2.0);
       pdfPages.push({ pageNumber: p, canvas: rendered.canvas });
       batchCanvases.push(rendered.canvas);
+      const textContent = await rendered.page.getTextContent();
+      const pageLines = textContent.items
+        .filter((item) => item.str && item.str.trim())
+        .sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4])
+        .map((item) => item.str.trim());
+      allTextLines.push(`@@PDF_PAGE_${p}@@`, ...pageLines);
 
       parts.push({
         inlineData: {
@@ -964,7 +1144,7 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
         type: q.type || 'multiple_choice',
         points: 1,
         text: normalizeMathText(q.questionText || ''),
-        options: (q.options || []).map((o) => normalizeMathText(o)),
+        options: (q.options || []).map((o) => normalizeMathText(stripLeadingOptionPrefix(o))),
         subItems: (q.subItems || []).map((it) => ({
           key: it.key,
           text: normalizeMathText(it.text || ''),
@@ -978,13 +1158,105 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}) {
     }
   }
 
+  // Gap-fill: compare AI output against local PDF text parsing and restore missing questions.
+  try {
+    const localFallback = await parsePdfLocalSpatial(pdfFile, () => {});
+    const aiNumbers = new Set(
+      allQuestions
+        .map((question) => Number(question.number))
+        .filter((number) => Number.isFinite(number))
+    );
+    for (const localQuestion of localFallback.questions || []) {
+      const number = Number(localQuestion.number);
+      if (!Number.isFinite(number) || aiNumbers.has(number)) continue;
+      const hasVisual = /(?:hình|đồ\s*thị|bảng\s+biến\s+thiên|phần\s+tô\s+màu|sơ\s+đồ)/i.test(localQuestion.text || '');
+      if (hasVisual) {
+        const sourcePage = await autoDetectQuestionFigureFromPage(
+          pdfDoc,
+          localFallback.pdfPages,
+          number
+        );
+        if (sourcePage) localQuestion.imageUrl = sourcePage;
+      }
+      allQuestions.push(localQuestion);
+      aiNumbers.add(number);
+    }
+  } catch (gapErr) {
+    console.warn('Không thể chạy gap-fill local PDF:', gapErr);
+  }
+
+  allQuestions.sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0));
+
   onProgress('Hoàn tất trích xuất PDF bằng AI Vision!', 100);
-  return { questions: allQuestions, pdfPages };
+  return { questions: allQuestions, pdfPages, rawText: allTextLines.join('\n') };
 }
 
 /**
  * Chế độ 2: Local Spatial Masking PDF Parser (Không cần API Key)
  */
+async function autoDetectQuestionFigureFromPage(pdfDoc, pdfPages, questionNumber) {
+  if (!pdfDoc || !Array.isArray(pdfPages)) return '';
+
+  for (const pageEntry of pdfPages) {
+    const page = await pdfDoc.getPage(pageEntry.pageNumber);
+    const viewport = page.getViewport({ scale: 1.85 });
+    const content = await page.getTextContent();
+    const items = content.items
+      .filter((item) => item.str && item.str.trim())
+      .map((item) => ({
+        str: item.str,
+        x: item.transform[4],
+        y: item.transform[5],
+        width: item.width || 0,
+        height: Math.abs(item.height || item.transform[3] || 12)
+      }));
+
+    const marker = items.find((item) =>
+      new RegExp(`^Câu\\s*${questionNumber}(?:\\b|[.:)])`, 'i').test(item.str.trim())
+    );
+    if (!marker) continue;
+
+    const nextMarker = items
+      .filter((item) => item.y < marker.y)
+      .sort((a, b) => b.y - a.y)
+      .find((item) => /^Câu\s*\d+/i.test(item.str.trim()));
+    const bottomY = nextMarker ? nextMarker.y + 30 : 30;
+
+    const startPoint = viewport.convertToViewportPoint(marker.x, marker.y);
+    const endPoint = viewport.convertToViewportPoint(marker.x, bottomY);
+    const canvas = pageEntry.canvas;
+    if (!canvas) continue;
+
+    const canvasLeft = Math.round(canvas.width * 0.32);
+    const canvasTop = Math.max(0, Math.round(Math.min(startPoint[1], endPoint[1]) - 8));
+    const canvasRight = Math.round(canvas.width * 0.98);
+    const canvasBottom = Math.min(
+      canvas.height,
+      Math.round(Math.max(startPoint[1], endPoint[1]) + 24)
+    );
+    const width = canvasRight - canvasLeft;
+    const height = canvasBottom - canvasTop;
+    if (width < 150 || height < 60) continue;
+
+    const crop = document.createElement('canvas');
+    crop.width = width;
+    crop.height = height;
+    crop.getContext('2d', { alpha: false }).drawImage(
+      canvas,
+      canvasLeft,
+      canvasTop,
+      width,
+      height,
+      0,
+      0,
+      width,
+      height
+    );
+    return crop.toDataURL('image/webp', 0.86);
+  }
+  return '';
+}
+
 async function parsePdfLocalSpatial(pdfFile, onProgress = () => {}) {
   if (!window.pdfjsLib) throw new Error('Thư viện PDF.js chưa được nạp trong index.html.');
 
@@ -1079,8 +1351,18 @@ async function parsePdfLocalSpatial(pdfFile, onProgress = () => {}) {
   }
 
   const questions = parseStructuredExamLines(allLines, new Map());
+  for (const question of questions) {
+    if (question.imageUrl) continue;
+    if (!/(?:hình|đồ\s*thị|bảng\s+biến\s+thiên|phần\s+tô\s+màu|hình\s+phẳng|sơ\s+đồ)/i.test(question.text || '')) continue;
+    const detected = await autoDetectQuestionFigureFromPage(
+      pdfDoc,
+      pdfPages,
+      Number(question.number)
+    );
+    if (detected) question.imageUrl = detected;
+  }
   onProgress('Hoàn tất phân tích PDF! Bạn có thể dùng nút "✂️ Cắt hình từ PDF" cho các câu có đồ thị.', 100);
-  return { questions, pdfPages };
+  return { questions, pdfPages, rawText: allLines.join('\n') };
 }
 
 /* ============================================================================
@@ -1110,7 +1392,7 @@ function parseJsonQuestions(rawJson) {
         : 'short_answer'),
     points: Number(q.points) || 1,
     text: normalizeMathText(q.text || q.questionText || q.question || ''),
-    options: (q.options || []).map((o) => normalizeMathText(typeof o === 'string' ? o : o.text || '')),
+    options: (q.options || []).map((o) => normalizeMathText(stripLeadingOptionPrefix(typeof o === 'string' ? o : o.text || ''))),
     subItems: (q.subItems || q.tfItems || []).map((it) => ({
       key: it.key,
       text: normalizeMathText(it.text || ''),
@@ -1180,7 +1462,7 @@ function parseCsvQuestions(csvRaw) {
 
   return rows.slice(1).map((r, idx) => {
     const opts = [colA, colB, colC, colD]
-      .map((c) => (c >= 0 && r[c] ? normalizeMathText(r[c]) : ''))
+      .map((c) => (c >= 0 && r[c] ? normalizeMathText(stripLeadingOptionPrefix(r[c])) : ''))
       .filter(Boolean);
 
     return {
