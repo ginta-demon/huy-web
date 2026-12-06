@@ -33,6 +33,75 @@ import {
 
 const GEMINI_KEY_STORAGE = 'huyquiz_gemini_api_key_v1';
 
+let activeImportGuard = null;
+
+function addImportLeaveWarning(container, fileName) {
+  if (activeImportGuard) return activeImportGuard;
+  const warning = document.createElement('div');
+  warning.id = 'active-import-warning';
+  warning.setAttribute('role', 'status');
+  warning.setAttribute('aria-live', 'polite');
+  warning.className = 'active-import-warning';
+  warning.innerHTML = `
+    <div class="active-import-warning-dot"></div>
+    <div>
+      <strong>Đang xử lý đề thi${fileName ? `: ${escapeHtml(fileName)}` : ''}</strong>
+      <div>Có thể chuyển tab; import vẫn tiếp tục. Không đóng hoặc reload trang.</div>
+    </div>
+  `;
+  document.body.append(warning);
+
+  const originalTitle = document.title;
+  const beforeUnload = (event) => {
+    event.preventDefault();
+    event.returnValue = 'Đề thi đang được import. Bạn có chắc muốn rời trang?';
+  };
+  const onVisibility = () => {
+    if (document.hidden) {
+      document.title = `⏳ ${fileName || 'Đang import đề thi'} - HuyQuiz`;
+    } else {
+      document.title = originalTitle;
+      if (typeof showToast === 'function') {
+        showToast('Quá trình import vẫn đang tiếp tục. Vui lòng không đóng trang.', 'info');
+      }
+    }
+  };
+
+  window.addEventListener('beforeunload', beforeUnload);
+  document.addEventListener('visibilitychange', onVisibility);
+
+  let wakeLock = null;
+  if (navigator.wakeLock?.request) {
+    navigator.wakeLock.request('screen').then((lock) => {
+      wakeLock = lock;
+    }).catch(() => {});
+  }
+
+  activeImportGuard = {
+    warning,
+    beforeUnload,
+    onVisibility,
+    originalTitle,
+    get wakeLock() {
+      return wakeLock;
+    }
+  };
+  onVisibility();
+  return activeImportGuard;
+}
+
+function removeImportLeaveWarning() {
+  if (!activeImportGuard) return;
+  window.removeEventListener('beforeunload', activeImportGuard.beforeUnload);
+  document.removeEventListener('visibilitychange', activeImportGuard.onVisibility);
+  document.title = activeImportGuard.originalTitle;
+  activeImportGuard.warning?.remove();
+  if (activeImportGuard.wakeLock?.release) {
+    activeImportGuard.wakeLock.release().catch(() => {});
+  }
+  activeImportGuard = null;
+}
+
 const SAMPLE_QUIZ_TEXT = `PHẦN I. Trắc nghiệm nhiều phương án lựa chọn
 Câu 1: Số điểm cực trị của hàm số $y = x^4 - 2x^2 + 3$ là
 A. $1$
@@ -541,6 +610,7 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
     if (!file) return;
     syncHeaderFields();
     e.target.disabled = true;
+    addImportLeaveWarning(tabContainer, file.name);
 
     try {
       updateProgressBar(`Bắt đầu đọc file "${file.name}"...`, 3);
@@ -573,6 +643,7 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
       showToast(err.message || 'Lỗi khi phân tích file đề thi.', 'error');
       updateProgressBar('', 0);
     } finally {
+      removeImportLeaveWarning();
       e.target.disabled = false;
       e.target.value = '';
     }
@@ -582,6 +653,7 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
     const url = tabContainer.querySelector('#import-gdoc-url').value.trim();
     if (!url) return showToast('Vui lòng dán link Google Docs.', 'error');
     syncHeaderFields();
+    addImportLeaveWarning(tabContainer, 'Google Docs');
     try {
       updateProgressBar('Đang kết nối tới Google Docs...', 15);
       const result = await parseGoogleDocsUrl(url, (msg, pct) => updateProgressBar(msg, pct));
@@ -599,6 +671,8 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
     } catch (err) {
       showToast(err.message || 'Không thể tải Google Docs.', 'error');
       updateProgressBar('', 0);
+    } finally {
+      removeImportLeaveWarning();
     }
   });
 
