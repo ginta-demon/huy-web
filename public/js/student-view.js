@@ -142,7 +142,13 @@ export function gradeQuestion(question, userAnswer) {
 
   if (qType === 'short_answer') {
     const parseNumEquiv = (str) => {
-      const s = String(str || '').trim().replace(/\s+/g, '').replace(',', '.');
+      let s = String(str || '')
+        .trim()
+        .replace(/\$/g, '')
+        .replace(/\\dfrac\{(-?\d+(?:[.,]\d+)?)\}\{(-?\d+(?:[.,]\d+)?)\}/g, '$1/$2')
+        .replace(/\\frac\{(-?\d+(?:[.,]\d+)?)\}\{(-?\d+(?:[.,]\d+)?)\}/g, '$1/$2')
+        .replace(/\s+/g, '')
+        .replace(',', '.');
       if (!s) return null;
       if (/^-?\d+\/-?\d+$/.test(s)) {
         const [n, d] = s.split('/').map(Number);
@@ -606,6 +612,49 @@ async function finalizeExamSubmission(container) {
   renderExamResultScreen(container);
 }
 
+function formatUserAnswerHtml(question, userAnswer) {
+  if (question.type === 'multiple_choice') {
+    const letter = String(userAnswer || '').trim().toUpperCase();
+    const indexMap = { A: 0, B: 1, C: 2, D: 3 };
+    const index = indexMap[letter];
+    const optionText = index !== undefined ? question.options?.[index] : '';
+    return optionText
+      ? `<strong>${escapeHtml(letter)}.</strong> ${formatRichQuestionHtml(optionText)}`
+      : escapeHtml(letter || '(Bỏ trống)');
+  }
+  if (question.type === 'true_false' && userAnswer && typeof userAnswer === 'object') {
+    return (question.subItems || [])
+      .map((item) =>
+        `${escapeHtml(item.key)}) ${
+          userAnswer[item.key] === true
+            ? 'Đúng'
+            : userAnswer[item.key] === false
+            ? 'Sai'
+            : '—'
+        }`
+      )
+      .join(' · ');
+  }
+  return formatRichQuestionHtml(String(userAnswer || '(Bỏ trống)'));
+}
+
+function formatCorrectAnswerHtml(question) {
+  if (question.type === 'multiple_choice') {
+    const letter = String(question.correctAnswer || 'A').trim().toUpperCase();
+    const indexMap = { A: 0, B: 1, C: 2, D: 3 };
+    const optionText = question.options?.[indexMap[letter]] || '';
+    return optionText
+      ? `<strong>${escapeHtml(letter)}.</strong> ${formatRichQuestionHtml(optionText)}`
+      : escapeHtml(letter);
+  }
+  if (question.type === 'true_false') {
+    return (question.subItems || [])
+      .map((item) => `${escapeHtml(item.key)}) ${item.correct ? 'Đúng' : 'Sai'}`)
+      .join(' · ');
+  }
+  return formatRichQuestionHtml(String(question.correctAnswer || ''));
+}
+
 function renderExamResultScreen(container) {
   const exam = studentSession.activeExam;
   const summary = studentSession.resultSummary;
@@ -663,14 +712,10 @@ function renderExamResultScreen(container) {
                       <div class="question-rich-content">${formatRichQuestionHtml(q.text || q.questionText || '')}</div>
                       ${safeImg ? `<div class="question-figure"><img src="${safeImg}" alt="Hình câu ${idx + 1}"></div>` : ''}
                       <div style="font-size:0.92rem; padding:0.6rem 0.8rem; border-radius:8px; background:#f8fafc; border:1px solid #e2e8f0;">
-                        <div><strong>Bài làm của bạn:</strong> ${escapeHtml(typeof item.userAnswer === 'object' ? JSON.stringify(item.userAnswer) : String(item.userAnswer || '(Bỏ trống)'))}</div>
+                        <div><strong>Bài làm của bạn:</strong> ${formatUserAnswerHtml(q, item.userAnswer)}</div>
                         ${
                           q.type !== 'essay'
-                            ? `<div style="margin-top:0.25rem; color:#15803d;"><strong>Đáp án chuẩn:</strong> ${escapeHtml(
-                                q.type === 'true_false'
-                                  ? (q.subItems || []).map((s) => `${s.key}) ${s.correct ? 'Đúng' : 'Sai'}`).join(' · ')
-                                  : String(q.correctAnswer || '')
-                              )}</div>`
+                            ? `<div style="margin-top:0.25rem; color:#15803d;"><strong>Đáp án chuẩn:</strong> ${formatCorrectAnswerHtml(q)}</div>`
                             : ''
                         }
                       </div>

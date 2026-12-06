@@ -516,6 +516,17 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
             <label for="import-file-input">Chọn file đề thi (.docx, .pdf, .txt, .json, .csv)</label>
             <input type="file" id="import-file-input" accept=".docx,.pdf,.txt,.json,.csv">
           </div>
+
+          <div class="row" style="gap:1.25rem; flex-wrap:wrap; font-size:0.86rem; color:#334155;">
+            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+              <input type="checkbox" id="import-fast-mode" checked>
+              <span>⚡ <strong>Siêu tốc Hybrid</strong> (Local trước + AI chỉ câu nghi ngờ)</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+              <input type="checkbox" id="import-skip-solution">
+              <span>⏩ <strong>Bỏ qua lời giải chi tiết</strong> (nhanh hơn nếu chỉ cần đề & đáp án)</span>
+            </label>
+          </div>
           <div class="field" style="margin:0;">
             <label for="import-gdoc-url">Hoặc dán link Google Docs (Bật quyền Xem công khai)</label>
             <div class="row" style="gap:0.4rem;">
@@ -617,6 +628,8 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
       const apiKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
       const result = await parseQuizFile(file, {
         geminiApiKey: apiKey,
+        fastMode: tabContainer.querySelector('#import-fast-mode')?.checked ?? true,
+        skipExplanation: tabContainer.querySelector('#import-skip-solution')?.checked ?? false,
         onProgress: (statusText, pct) => updateProgressBar(statusText, pct)
       });
 
@@ -1041,10 +1054,15 @@ function openPdfCropperModal(rootContainer, initialPageNum, onCropped) {
   let startX = 0;
   let startY = 0;
 
-  const drawSelectedPage = (pageNum) => {
+  const drawSelectedPage = async (pageNum) => {
+    confirmBtn.disabled = true;
     const found =
       adminState.pdfPages.find((p) => p.pageNumber === pageNum) || adminState.pdfPages[0];
+    if (!found.canvas && typeof found.getCanvas === 'function') {
+      found.canvas = await found.getCanvas();
+    }
     activeSourceCanvas = found.canvas;
+    if (!activeSourceCanvas) return;
     displayCanvas.width = activeSourceCanvas.width;
     displayCanvas.height = activeSourceCanvas.height;
     displayCanvas.getContext('2d').drawImage(activeSourceCanvas, 0, 0);

@@ -44,10 +44,14 @@ export function formatRichQuestionHtml(rawText) {
  */
 export function normalizeMathText(input) {
   if (!input) return '';
-  const text = String(input)
+  let text = String(input)
     .replace(/\u2212/g, '-') // Dấu trừ Unicode -> '-'
     .replace(/\u00A0/g, ' ') // Non-breaking space -> space chuẩn
     .replace(/\r\n/g, '\n');
+  text = text.replace(
+    /(?<!\$)\$(?!\$)\s*(\\begin\{(?:aligned|cases|matrix|pmatrix|bmatrix|array)\}[\s\S]*?\\end\{(?:aligned|cases|matrix|pmatrix|bmatrix|array)\})\s*\$(?!\$)/g,
+    '$$$$$1$$$$'
+  );
 
   const unicodeLatexPairs = [
     [/\u221E/g, '\\infty'],
@@ -81,6 +85,7 @@ export function normalizeMathText(input) {
   // Từ tiếng Việt có dấu đặc trưng
   const vietnameseWordRe =
     /[a-zA-Z\u00C0-\u1EF9]*[\u0102\u0103\u00C2\u00E2\u0110\u0111\u00CA\u00EA\u00D4\u00F4\u01A0\u01A1\u01AF\u01B0\u1EA0-\u1EF9][a-zA-Z\u00C0-\u1EF9]*/;
+  const latexCommandRe = /\\(?:frac|dfrac|sqrt|int|sum|prod|lim|log|ln|sin|cos|tan|cot|mathbb|vec|overrightarrow|widehat|overline|le|ge|neq|infty|in|notin|subset|cup|cap|to|Rightarrow|Leftrightarrow|begin)|[_^{}]/;
 
   const segments = text.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g);
 
@@ -91,11 +96,11 @@ export function normalizeMathText(input) {
         const inner = isDisplay ? seg.slice(2, -2) : seg.slice(1, -1);
 
         // Giải cứu câu tiếng Việt bị bọc nhầm vào $...$
-        if (!isDisplay && vietnameseWordRe.test(inner) && !inner.includes('\\text{')) {
+        if (!isDisplay && vietnameseWordRe.test(inner) && !inner.includes('\\text{') && !latexCommandRe.test(inner)) {
           return inner;
         }
 
-        let cleanMath = inner;
+        let cleanMath = inner.replace(/\\dfrac\b/g, '\\frac');
         for (const [re, latexCmd] of unicodeLatexPairs) {
           cleanMath = cleanMath.replace(re, ` ${latexCmd} `);
         }

@@ -3,7 +3,7 @@ import * as fbConfigModule from './firebase-config.js';
 const LOCAL_EXAMS_KEY = 'huyquiz_exams_v2';
 const LOCAL_SUBMISSIONS_KEY = 'huyquiz_submissions_v2';
 const LOCAL_ADMIN_SESSION_KEY = 'huyquiz_admin_session_v2';
-const CHUNK_SIZE = 10;
+const CHUNK_SIZE = 5;
 
 const firebaseConfig =
   fbConfigModule.firebaseConfig ||
