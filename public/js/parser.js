@@ -20,6 +20,33 @@ const PREFERRED_VISION_MODELS = [
   'gemini-2.5-flash-lite'
 ];
 
+const FAST_MODELS_PRIORITY = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite'
+];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export function stripLeadingOptionPrefix(rawOpt) {
   let text = String(rawOpt || '').trim();
   for (let i = 0; i < 3; i++) {
@@ -185,63 +212,63 @@ async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, resp
   for (let i = 0; i < candidateModels.length; i++) {
     const modelId = candidateModels[i];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    let useThinking = /^gemini-(?:3|4)/i.test(modelId);
+    let rateRetries = 0;
 
-    // Lưu ý quan trọng cho Gemini 3.x (3.5-flash-lite / 3.6-flash / 3.8-flash):
-    // Không truyền tham số temperature cũ để tránh xung đột với cơ chế suy luận mặc định của dòng 3.x.
-    const requestBody = {
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
+    while (true) {
+      const generationConfig = {
         responseMimeType: 'application/json',
         responseSchema,
         maxOutputTokens: 65536
-      }
-    };
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      const resParts = data?.candidates?.[0]?.content?.parts || [];
-      // Lọc bỏ part suy nghĩ nội bộ (part.thought === true) trên các model Gemini 3.x để lấy đúng chuỗi JSON kết quả
-      const jsonPart =
-        resParts.find((p) => !p.thought && typeof p.text === 'string') ||
-        resParts[resParts.length - 1];
-
-      const rawText = String(jsonPart?.text || '[]')
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-
-      const candidate = data?.candidates?.[0];
-      if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
-        console.warn(`Gemini kết thúc JSON không bình thường: ${candidate.finishReason}`);
-      }
-      return {
-        parsedBatch: safeParseJsonArray(rawText || '[]'),
-        workingModel: modelId
       };
-    }
+      if (useThinking) {
+        generationConfig.thinkingConfig = {
+          thinkingLevel: modelId.includes('lite') ? 'minimal' : 'low'
+        };
+      }
 
-    const errPayload = await res.json().catch(() => ({}));
-    const apiMsg = errPayload?.error?.message || `HTTP ${res.status}`;
-    lastErrorMsg = `[${modelId}] ${apiMsg}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig
+        })
+      });
 
-    // Nếu lỗi 404 (model bị đóng/không tồn tại) hoặc 400 do model không hỗ trợ cấu hình -> thử ngay model tiếp theo
-    if (res.status === 404 || res.status === 400 || res.status === 503) {
-      console.warn(`Model ${modelId} trả về ${res.status}, đang tự động chuyển sang model dự phòng kế tiếp...`);
-      continue;
-    }
+      if (res.ok) {
+        const data = await res.json();
+        const resParts = data?.candidates?.[0]?.content?.parts || [];
+        const jsonPart =
+          resParts.find((p) => !p.thought && typeof p.text === 'string') ||
+          resParts[resParts.length - 1];
+        const candidate = data?.candidates?.[0];
+        if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
+          console.warn(`Gemini kết thúc JSON không bình thường: ${candidate.finishReason}`);
+        }
+        return {
+          parsedBatch: safeParseJsonArray(String(jsonPart?.text || '[]')),
+          workingModel: modelId
+        };
+      }
 
-    // Nếu lỗi 401/403 (sai API key) hoặc 429 (hết hạn mức miễn phí trong phút) -> báo rõ nguyên nhân
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(`API Key bị từ chối (${apiMsg}). Hãy kiểm tra lại Gemini API Key.`);
-    }
-    if (res.status === 429) {
-      throw new Error(`Tài khoản Gemini API đang chạm giới hạn tốc độ miễn phí (429). Vui lòng đợi khoảng 30 giây rồi thử lại.`);
+      const errPayload = await res.json().catch(() => ({}));
+      const apiMsg = errPayload?.error?.message || `HTTP ${res.status}`;
+      lastErrorMsg = `[${modelId}] ${apiMsg}`;
+
+      if (res.status === 400 && useThinking) {
+        useThinking = false;
+        continue;
+      }
+      if (res.status === 429 && rateRetries < 2) {
+        rateRetries++;
+        await sleep(3500 * rateRetries);
+        continue;
+      }
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`API Key bị từ chối (${apiMsg}). Hãy kiểm tra lại Gemini API Key.`);
+      }
+      break;
     }
   }
 
@@ -309,10 +336,40 @@ export async function parseQuizFile(file, options = {}) {
   }
 
   if (ext === 'pdf') {
+    const localResult = await parsePdfLocalSpatial(file, onProgress);
+    const localQuestions = Array.isArray(localResult.questions) ? localResult.questions : [];
+    onProgress(
+      `Đã đọc cục bộ ${localQuestions.length} câu. ${
+        options.geminiApiKey?.trim()
+          ? 'Đang quét AI chỉ các câu cần xác minh...'
+          : 'Đang hiển thị bản xem trước cục bộ.'
+      }`,
+      localQuestions.length ? 60 : 92
+    );
+
     if (options.geminiApiKey && options.geminiApiKey.trim()) {
-      return await parsePdfWithVisionAI(file, options.geminiApiKey.trim(), onProgress);
+      try {
+        const verified = await verifyPdfQuestionsWithAI(
+          file,
+          options.geminiApiKey.trim(),
+          localQuestions,
+          localResult.pdfPages,
+          onProgress,
+          { fastMode: options.fastMode !== false, skipExplanation: Boolean(options.skipExplanation) }
+        );
+        onProgress('Hoàn tất: đã hợp nhất kết quả Local + AI.', 100);
+        return {
+          questions: verified.questions,
+          pdfPages: verified.pdfPages?.length ? verified.pdfPages : localResult.pdfPages,
+          rawText: localResult.rawText || ''
+        };
+      } catch (aiError) {
+        console.warn('AI targeted verification failed, keeping local PDF result:', aiError);
+        onProgress(`AI xác minh không hoàn tất. Đã giữ ${localQuestions.length} câu đọc cục bộ.`, 100);
+      }
     }
-    return await parsePdfLocalSpatial(file, onProgress);
+
+    return localResult;
   }
 
   onProgress(`Đang đọc nội dung file .${ext}...`, 35);
@@ -1031,6 +1088,159 @@ async function renderPdfPageCanvas(pdfDoc, pageNumber, scale = 2.0) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport }).promise;
   return { pageNumber, canvas, page, viewport };
+}
+
+async function verifyPdfQuestionsWithAI(pdfFile, apiKey, localQuestions, existingPdfPages, onProgress = () => {}, opts = {}) {
+  if (!window.pdfjsLib) throw new Error('Thư viện PDF.js chưa được nạp.');
+
+  const candidateModels = await resolveGeminiVisionCandidates(apiKey);
+  const pdfDoc = await window.pdfjsLib.getDocument({ data: await pdfFile.arrayBuffer() }).promise;
+  const totalPages = pdfDoc.numPages;
+  const uncertain = (localQuestions || []).filter((question) => {
+    const text = String(question.text || '');
+    const hasVisual = /(?:hình|đồ\s*thị|bảng\s+biến\s+thiên|phần\s+tô\s+màu|biểu\s+đồ|sơ\s+đồ)/i.test(text);
+    const malformedOptions =
+      question.type === 'multiple_choice' &&
+      (!Array.isArray(question.options) || question.options.length !== 4);
+    const suspiciousText = /(?:�|[A-D][.)]\s*[A-D][.)]|\\sqrt$|_\{|\\frac$)/.test(text);
+    return hasVisual || malformedOptions || suspiciousText;
+  });
+
+  if (!uncertain.length) {
+    onProgress('Cấu trúc local đã ổn định. Bỏ qua quét AI toàn trang.', 92);
+    return { questions: localQuestions, pdfPages: existingPdfPages };
+  }
+
+  const targetPages = [...new Set(
+    uncertain
+      .map((question) => Number(question.sourcePage) || 1)
+      .filter((page) => page >= 1 && page <= totalPages)
+  )].sort((a, b) => a - b);
+
+  if (!targetPages.length) {
+    return { questions: localQuestions, pdfPages: existingPdfPages };
+  }
+
+  const responseSchema = {
+    type: 'ARRAY',
+    items: {
+      type: 'OBJECT',
+      properties: {
+        number: { type: 'INTEGER' },
+        type: { type: 'STRING', enum: ['multiple_choice', 'true_false', 'short_answer', 'essay'] },
+        questionText: { type: 'STRING' },
+        options: { type: 'ARRAY', items: { type: 'STRING' } },
+        subItems: { type: 'ARRAY', items: { type: 'OBJECT' } },
+        correctAnswer: { type: 'STRING' },
+        explanation: { type: 'STRING' },
+        figureBatchPage: { type: 'INTEGER' },
+        figureBox: { type: 'ARRAY', items: { type: 'INTEGER' } }
+      },
+      required: ['number', 'questionText']
+    }
+  };
+
+  const verified = new Map();
+  const batchSize = opts.fastMode === false ? 1 : 2;
+  for (let index = 0; index < targetPages.length; index += batchSize) {
+    const batchPages = targetPages.slice(index, index + batchSize);
+    const parts = [];
+    const canvases = [];
+
+    for (const pageNumber of batchPages) {
+      const rendered = await renderPdfPageCanvas(pdfDoc, pageNumber, 1.7);
+      canvases.push({ pageNumber, canvas: rendered.canvas });
+      parts.push({
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: rendered.canvas.toDataURL('image/jpeg', 0.82).split(',')[1]
+        }
+      });
+    }
+
+    const focusedNumbers = uncertain
+      .filter((question) => batchPages.includes(Number(question.sourcePage) || 1))
+      .map((question) => question.number);
+    const focusedSummary = uncertain
+      .filter((question) => batchPages.includes(Number(question.sourcePage) || 1))
+      .map((question) => ({
+        number: question.number,
+        type: question.type,
+        text: question.text,
+        options: question.options
+      }));
+
+    parts.push({
+      text: `Chỉ xác minh lại các câu ${JSON.stringify(focusedNumbers)} trong trang ảnh.
+Dữ liệu local tham khảo: ${JSON.stringify(focusedSummary)}.
+Trả về JSON ARRAY. Giữ đúng number/type/options. Chỉ sửa công thức/hình nếu local sai. Nếu có hình, figureBatchPage = vị trí trang trong batch, figureBox=[ymin,xmin,ymax,xmax] thang 0..1000. ${
+        opts.skipExplanation ? 'Không cần trích lời giải chi tiết.' : 'Có thể trích lời giải ngắn.'
+      }`
+    });
+
+    const pct = 65 + Math.round(((index + batchPages.length) / targetPages.length) * 30);
+    onProgress(`AI xác minh câu/hình trang ${batchPages.join('-')}...`, Math.min(96, pct));
+
+    try {
+      const result = await callGeminiVisionWithFallback(
+        apiKey,
+        candidateModels,
+        parts,
+        responseSchema
+      );
+      for (const item of result.parsedBatch || []) {
+        const number = Number(item.number);
+        if (!Number.isFinite(number)) continue;
+        let imageUrl = '';
+        if (item.figureBatchPage > 0 && Array.isArray(item.figureBox) && item.figureBox.length === 4) {
+          const target = canvases[item.figureBatchPage - 1];
+          if (target) imageUrl = cropCanvasRegion(target.canvas, item.figureBox, 10);
+        }
+        verified.set(number, {
+          type: item.type,
+          text: normalizeMathText(item.questionText || ''),
+          options: (item.options || []).map((option) => normalizeMathText(stripLeadingOptionPrefix(option))),
+          subItems: (item.subItems || []).map((sub) => ({
+            key: sub.key,
+            text: normalizeMathText(sub.text || ''),
+            correct: Boolean(sub.correct)
+          })),
+          correctAnswer: String(item.correctAnswer || '').trim(),
+          explanation: opts.skipExplanation ? '' : normalizeMathText(item.explanation || ''),
+          imageUrl
+        });
+      }
+    } catch (error) {
+      console.warn('Targeted Gemini verification skipped batch:', error);
+    }
+  }
+
+  const merged = localQuestions.map((question) => {
+    const patch = verified.get(Number(question.number));
+    if (!patch) return question;
+    const patchOptions = Array.isArray(patch.options)
+      ? patch.options.map((option) => stripLeadingOptionPrefix(option)).filter(Boolean)
+      : [];
+    const safeOptions =
+      question.type === 'multiple_choice' && patchOptions.length === 4
+        ? patchOptions
+        : question.type === 'multiple_choice'
+        ? question.options
+        : patchOptions;
+    return {
+      ...question,
+      type: patch.type || question.type,
+      text: patch.text || question.text,
+      options: safeOptions,
+      subItems: patch.subItems?.length ? patch.subItems : question.subItems,
+      correctAnswer: patch.correctAnswer || question.correctAnswer,
+      explanation: patch.explanation || question.explanation,
+      imageUrl: patch.imageUrl || question.imageUrl
+    };
+  });
+
+  onProgress('Đã hợp nhất kết quả Local + AI.', 100);
+  return { questions: merged, pdfPages: existingPdfPages };
 }
 
 /**
