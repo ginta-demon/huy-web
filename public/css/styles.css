@@ -106,10 +106,20 @@
     }
 
     .exam-progress-card {
-      position: sticky;
-      top: 4rem;
-      z-index: 29;
       border: 1px solid #bfdbfe;
+    }
+
+    .exam-taking-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 260px;
+      gap: 1.25rem;
+      align-items: start;
+    }
+
+    .exam-progress-sidebar {
+      position: sticky;
+      top: 9.5rem;
+      z-index: 29;
     }
 
     .exam-progress-track {
@@ -148,9 +158,29 @@
     }
 
     .exam-progress-dot.is-answered {
-      border-color: #16a34a;
-      background: #dcfce7;
-      color: #166534;
+      border-color: #2563eb;
+      background: #2563eb;
+      color: #ffffff;
+    }
+
+    @media (max-width: 959px) {
+      .exam-taking-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .exam-progress-sidebar {
+        position: fixed;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        top: auto;
+        width: min(260px, calc(100vw - 1.5rem));
+        max-height: 45vh;
+        overflow-y: auto;
+      }
+
+      .exam-progress-track {
+        width: 100%;
+      }
     }
   }
   

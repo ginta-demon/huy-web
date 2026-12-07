@@ -490,6 +490,13 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
               <option value="false" ${draft.published === false ? 'selected' : ''}>Bản nháp (Ẩn)</option>
             </select>
           </div>
+          <div class="field">
+            <label for="exam-show-solutions">Hiển thị đáp án sau nộp bài</label>
+            <select id="exam-show-solutions">
+              <option value="true" ${draft.showSolutionAfterSubmit !== false ? 'selected' : ''}>Hiện ngay sau khi nộp bài</option>
+              <option value="false" ${draft.showSolutionAfterSubmit === false ? 'selected' : ''}>Chỉ Admin được phép xem</option>
+            </select>
+          </div>
         </div>
 
         <div class="field">
@@ -578,6 +585,14 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
       </div>
 
       <div id="staging-questions-list" class="stack"></div>
+      ${
+        draft.questions.length
+          ? `<div class="card row-between" style="position:sticky; bottom:0.75rem; z-index:25; background:#ffffff; border:2px solid #bfdbfe; flex-wrap:wrap; gap:0.75rem;">
+              <span class="muted" style="font-size:0.88rem;">Hoàn tất kiểm tra ${draft.questions.length} câu?</span>
+              <button type="button" class="btn btn-primary" id="btn-save-exam-bottom">💾 Lưu Đề Thi (${draft.questions.length} câu)</button>
+            </div>`
+          : ''
+      }
     </div>
   `;
 
@@ -585,10 +600,11 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
     draft.title = tabContainer.querySelector('#exam-title').value.trim();
     draft.durationMinutes = Math.max(1, Number(tabContainer.querySelector('#exam-duration').value) || 60);
     draft.published = tabContainer.querySelector('#exam-status').value === 'true';
+    draft.showSolutionAfterSubmit = tabContainer.querySelector('#exam-show-solutions')?.value !== 'false';
     draft.description = tabContainer.querySelector('#exam-desc').value.trim();
   };
 
-  ['#exam-title', '#exam-duration', '#exam-status', '#exam-desc'].forEach((sel) => {
+  ['#exam-title', '#exam-duration', '#exam-status', '#exam-show-solutions', '#exam-desc'].forEach((sel) => {
     tabContainer.querySelector(sel).addEventListener('change', syncHeaderFields);
   });
 
@@ -774,6 +790,13 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
       btn.textContent = `💾 Lưu Đề Thi (${draft.questions.length} câu)`;
     }
   });
+
+  const bottomSaveBtn = tabContainer.querySelector('#btn-save-exam-bottom');
+  if (bottomSaveBtn) {
+    bottomSaveBtn.addEventListener('click', () => {
+      tabContainer.querySelector('#btn-save-exam').click();
+    });
+  }
 
   renderStagingQuestionCards(
     tabContainer.querySelector('#staging-questions-list'),
