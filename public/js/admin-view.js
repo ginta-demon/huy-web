@@ -730,7 +730,8 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
       options: ['$1$', '$2$', '$3$', '$4$'],
       correctAnswer: 'A',
       explanation: '',
-      imageUrl: ''
+      imageUrl: '',
+      explanationImageUrl: ''
     });
     renderEditorTab(tabContainer, rootContainer, admin);
   });
@@ -799,6 +800,7 @@ function renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, 
     .map((q, idx) => {
       const qType = q.type || 'multiple_choice';
       const safeImg = sanitizeImageUrl(q.imageUrl || '');
+      const safeExpImg = sanitizeImageUrl(q.explanationImageUrl || '');
       const subItems =
         Array.isArray(q.subItems) && q.subItems.length === 4
           ? q.subItems
@@ -901,9 +903,39 @@ function renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, 
               : `<p class="muted" style="margin:0; font-size:0.85rem;">Câu hỏi Tự luận: Học sinh trình bày lời giải, Giáo viên chấm điểm ở tab Bài nộp.</p>`
           }
 
-          <details ${q.explanation ? 'open' : ''}>
-            <summary style="cursor:pointer; font-size:0.85rem; color:#475569; font-weight:600;">💡 Lời giải / Hướng dẫn chấm</summary>
-            <textarea class="q-exp-input" rows="2" style="margin-top:0.4rem;" placeholder="Nhập lời giải chi tiết có hỗ trợ LaTeX $...$">${escapeHtml(q.explanation || '')}</textarea>
+          <details ${q.explanation || safeExpImg ? 'open' : ''} style="border-top:1px solid #e2e8f0; padding-top:0.65rem;">
+            <summary style="cursor:pointer; font-size:0.88rem; color:#0f766e; font-weight:600;">💡 Lời giải chi tiết / Hướng dẫn chấm</summary>
+            <div class="stack" style="margin-top:0.65rem;">
+              <div class="row" style="gap:0.4rem; flex-wrap:wrap; justify-content:flex-end;">
+                ${
+                  canCropPdf
+                    ? `<button type="button" class="btn btn-outline btn-crop-exp-pdf" data-page="${q.sourcePage || 1}" style="font-size:0.82rem;">✂️ Cắt hình lời giải từ PDF</button>`
+                    : ''
+                }
+                <label class="btn btn-outline" style="font-size:0.82rem; cursor:pointer; margin:0;">
+                  🖼️ Tải ảnh lời giải
+                  <input type="file" class="q-exp-image-upload" accept="image/*" style="display:none;">
+                </label>
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:1rem;">
+                <div class="field" style="margin:0;">
+                  <label style="font-size:0.82rem;">Mã nguồn lời giải (LaTeX trong <code>$...$</code>, hỗ trợ Ctrl+V dán ảnh)</label>
+                  <textarea class="q-exp-input" rows="4" placeholder="Nhập lời giải chi tiết có hỗ trợ LaTeX $...$">${escapeHtml(q.explanation || '')}</textarea>
+                </div>
+                <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:0.75rem; overflow-x:auto;">
+                  <div style="font-size:0.75rem; font-weight:700; color:#15803d; text-transform:uppercase; margin-bottom:0.4rem;">Xem trước hiển thị Lời giải</div>
+                  <div class="q-exp-preview" style="line-height:1.6;"></div>
+                  ${
+                    safeExpImg
+                      ? `<div style="margin-top:0.6rem; text-align:center;">
+                          <img src="${safeExpImg}" alt="Hình lời giải câu ${idx + 1}" style="max-height:210px; max-width:100%; border-radius:6px; border:1px solid #86efac; background:#fff; padding:4px;">
+                          <button type="button" class="btn btn-outline btn-clear-exp-img" style="display:block; margin:0.25rem auto 0; font-size:0.75rem; padding:0.15rem 0.5rem; color:#dc2626;">Gỡ hình ảnh lời giải</button>
+                        </div>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </div>
           </details>
         </div>
       `;
@@ -1006,8 +1038,55 @@ function renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, 
       });
     }
 
-    cardEl.querySelector('.q-exp-input').addEventListener('input', (e) => {
+    const expPreviewEl = cardEl.querySelector('.q-exp-preview');
+    const expInput = cardEl.querySelector('.q-exp-input');
+    const updateExpPreview = () => {
+      if (!expPreviewEl) return;
+      expPreviewEl.innerHTML = q.explanation
+        ? formatRichQuestionHtml(q.explanation)
+        : '<span class="muted" style="font-size:0.85rem;">Chưa có nội dung lời giải.</span>';
+      renderMath(expPreviewEl);
+    };
+    updateExpPreview();
+    expInput.addEventListener('input', (e) => {
       q.explanation = e.target.value;
+      updateExpPreview();
+    });
+    expInput.addEventListener('paste', async (e) => {
+      for (const item of e.clipboardData?.items || []) {
+        if (item.type.startsWith('image/')) {
+          e.preventDefault();
+          const blob = item.getAsFile();
+          if (blob) {
+            q.explanationImageUrl = await compressImageToWebp(blob, 900, 0.85);
+            showToast(`Đã dán hình minh họa lời giải vào Câu ${idx + 1}!`, 'success');
+            renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, admin);
+          }
+          break;
+        }
+      }
+    });
+
+    const expUpload = cardEl.querySelector('.q-exp-image-upload');
+    expUpload?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      q.explanationImageUrl = await compressImageToWebp(file, 900, 0.85);
+      renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, admin);
+    });
+
+    cardEl.querySelector('.btn-clear-exp-img')?.addEventListener('click', () => {
+      q.explanationImageUrl = '';
+      renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, admin);
+    });
+
+    const cropExpBtn = cardEl.querySelector('.btn-crop-exp-pdf');
+    cropExpBtn?.addEventListener('click', () => {
+      openPdfCropperModal(rootContainer, Number(cropExpBtn.dataset.page) || 1, (croppedDataUrl) => {
+        q.explanationImageUrl = croppedDataUrl;
+        showToast(`Đã cập nhật hình cắt lời giải từ PDF cho Câu ${idx + 1}!`, 'success');
+        renderStagingQuestionCards(listEl, draft, rootContainer, tabContainer, admin);
+      });
     });
 
     cardEl.querySelector('.q-image-upload').addEventListener('change', async (e) => {
