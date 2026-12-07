@@ -5,6 +5,7 @@ import { escapeHtml, normalizeMathText, compressImageToWebp } from './ui-helpers
  * giúp tránh gọi lại API tra cứu danh sách model ở mỗi cụm trang PDF.
  */
 const geminiModelCache = new Map();
+const modelCooldownUntil = new Map();
 
 /**
  * Danh sách thứ tự ưu tiên các model Multimodal đọc công thức Toán & định vị đồ thị tốt nhất
@@ -45,6 +46,29 @@ function orderModelsByPreference(candidates, fastMode = true) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function stripQuestionNumberPrefix(text = '') {
+  return String(text || '')
+    .replace(/^\s*Câu\s+\d+\s*(?:\([^)]*điểm\))?\s*[.:]\s*/i, '')
+    .trim();
+}
+
+function ensureOptionMath(rawOption) {
+  const option = stripOptionPrefix(normalizeMathText(rawOption));
+  if (!option || option.includes('$')) return option;
+
+  const hasLatexCmd =
+    /\\(?:frac|dfrac|sqrt|pi|infty|circ|le|ge|neq|pm|times|cdot|int|sum|log|ln|sin|cos|tan|cot|vec|mathbb|alpha|beta|Delta|Omega|in|notin|subset|cup|cap|to|Rightarrow|Leftrightarrow|text)\b/.test(option);
+  const hasScript = /[A-Za-z0-9)\]}]\s*[\^_]\s*(?:\{[^}]+\}|[A-Za-z0-9-]+)/.test(option);
+  if (!hasLatexCmd && !hasScript) return option;
+
+  const unitTail = option.match(/^(.+?)\s+(m|cm|dm|mm|km|năm|giờ|phút|giây|độ|nghìn đồng|mg\/l)$/i);
+  if (unitTail) return `$${unitTail[1].trim()}$ ${unitTail[2]}`;
+
+  const strippedCommands = option.replace(/\\[a-z]+/gi, '');
+  if (!/[a-zA-Z\u00C0-\u1EF9]{3,}/.test(strippedCommands)) return `$${option}$`;
+  return option;
 }
 
 async function runWithConcurrency(items, limit, worker) {
@@ -222,8 +246,17 @@ async function resolveGeminiVisionCandidates(apiKey) {
 async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, responseSchema) {
   let lastErrorMsg = 'Không tìm thấy model Gemini phù hợp.';
 
-  for (let i = 0; i < candidateModels.length; i++) {
-    const modelId = candidateModels[i];
+  const now = Date.now();
+  const readyModels = candidateModels.filter((model) => (modelCooldownUntil.get(model) || 0) <= now);
+  const coolingModels = candidateModels.filter((model) => (modelCooldownUntil.get(model) || 0) > now);
+  const orderedToTry = [...readyModels, ...coolingModels];
+
+  for (let i = 0; i < orderedToTry.length; i++) {
+    const modelId = orderedToTry[i];
+    const cooldownLeft = (modelCooldownUntil.get(modelId) || 0) - Date.now();
+    if (cooldownLeft > 0 && readyModels.length === 0 && i === 0) {
+      await sleep(Math.min(4000, cooldownLeft));
+    }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     let useThinking = /^gemini-(?:3|4)/i.test(modelId);
     let rateRetries = 0;
@@ -251,6 +284,7 @@ async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, resp
       });
 
       if (res.ok) {
+        modelCooldownUntil.delete(modelId);
         const data = await res.json();
         const resParts = data?.candidates?.[0]?.content?.parts || [];
         const jsonPart =
@@ -274,15 +308,9 @@ async function callGeminiVisionWithFallback(apiKey, candidateModels, parts, resp
         useThinking = false;
         continue;
       }
-      if (res.status === 503 && unavailableRetries < 1) {
-        unavailableRetries++;
-        await sleep(2500);
-        continue;
-      }
-      if (res.status === 429 && rateRetries < 2) {
-        rateRetries++;
-        await sleep(3500 * rateRetries);
-        continue;
+      if (res.status === 429 || res.status === 503) {
+        modelCooldownUntil.set(modelId, Date.now() + 25000);
+        break;
       }
       if (res.status === 401 || res.status === 403) {
         throw new Error(`API Key bị từ chối (${apiMsg}). Hãy kiểm tra lại Gemini API Key.`);
@@ -1377,6 +1405,31 @@ async function inspectPdfPageLocal(pdfDoc, pageNumber) {
         answerPairCount++;
       }
     }
+    for (let index = 0; index < fullLines.length - 1; index++) {
+      const questionRow = fullLines[index].trim();
+      const answerRow = fullLines[index + 1].trim();
+      if (!/^Câu\b/i.test(questionRow) || !/^Đáp\s*án\b/i.test(answerRow)) continue;
+
+      const questionNumbers = questionRow
+        .replace(/^Câu\b/i, '')
+        .trim()
+        .split(/\s+/)
+        .map((value) => Number(value))
+        .filter((number) => Number.isInteger(number) && number >= 1 && number <= 200);
+      const answerValues = answerRow
+        .replace(/^Đáp\s*án\b\s*[:.]?/i, '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+
+      if (questionNumbers.length >= 2 && questionNumbers.length === answerValues.length) {
+        questionNumbers.forEach((number, position) => {
+          const match = answerValues[position].match(/[A-D]/i);
+          if (match) detectedAnswerPairs[number] = match[0].toUpperCase();
+        });
+        answerPairCount += questionNumbers.length;
+      }
+    }
     detectedQuestionNumbers = [...numberSet].sort((a, b) => a - b);
     isMatrixPage = detectMatrixOrSummaryPage(rawPlainText, detectedQuestionNumbers);
     isPureAnswerKeyPage =
@@ -1569,6 +1622,7 @@ QUY TẮC:
 1. Không bỏ sót câu. Giữ đúng số thứ tự và thứ tự câu.
 2. Mọi công thức phân số, số mũ, logarit, tích phân, căn thức, giới hạn phải dùng LaTeX chuẩn trong $...$.
 3. Chỉ đưa nội dung phương án vào options, không kèm A./B./C./D.
+MỌI công thức trong options PHẢI bọc trong dấu $...$ (ví dụ: "$\\frac{a\\sqrt{6}}{3}$", "$a^3\\sqrt{2}$", "$120^\\circ$"). Không lặp chữ "Câu X." ở đầu questionText.
 4. Câu có a), b), c), d) đặt type=true_false và điền đủ subItems.
 5. ${skipExplanation ? 'Không trích lời giải.' : 'Tách lời giải vào explanation.'} Ghi đáp án đúng vào correctAnswer.
 6. CHỈ đặt figureBatchPage và figureBox cho hình thực sự thuộc phần ĐỀ BÀI (đồ thị, hình không gian, bảng biến thiên).
@@ -1625,8 +1679,8 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
   );
   const activePages = targetPages.length ? targetPages : pageInspectors;
   const visionBatches = [];
-  for (let index = 0; index < activePages.length; index += 2) {
-    const pages = activePages.slice(index, index + 2);
+  for (let index = 0; index < activePages.length; index += 3) {
+    const pages = activePages.slice(index, index + 3);
     const previous = pageInspectors[Math.max(0, pages[0].pageNumber - 2)];
     visionBatches.push({
       pages,
@@ -1717,8 +1771,8 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
         isContinuation: Boolean(rawQuestion.isContinuation),
         type: rawQuestion.type || 'multiple_choice',
         points: Number(rawQuestion.points) > 0 ? Number(rawQuestion.points) : 1,
-        text: normalizeMathText(rawQuestion.questionText || ''),
-        options: (rawQuestion.options || []).map((option) => normalizeMathText(stripLeadingOptionPrefix(option))),
+        text: stripQuestionNumberPrefix(normalizeMathText(rawQuestion.questionText || '')),
+        options: (rawQuestion.options || []).map((option) => ensureOptionMath(option)),
         subItems: (rawQuestion.subItems || []).map((item) => ({
           key: item.key,
           text: normalizeMathText(item.text || ''),
@@ -1853,8 +1907,8 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
             isContinuation: Boolean(rawQuestion.isContinuation),
             type: rawQuestion.type || 'multiple_choice',
             points: Number(rawQuestion.points) > 0 ? Number(rawQuestion.points) : 1,
-            text: normalizeMathText(rawQuestion.questionText || ''),
-            options: (rawQuestion.options || []).map((option) => normalizeMathText(stripLeadingOptionPrefix(option))),
+            text: stripQuestionNumberPrefix(normalizeMathText(rawQuestion.questionText || '')),
+            options: (rawQuestion.options || []).map((option) => ensureOptionMath(option)),
             subItems: (rawQuestion.subItems || []).map((item) => ({
               key: item.key,
               text: normalizeMathText(item.text || ''),
@@ -1876,10 +1930,9 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
   const sortedQuestions = [...questionsMap.values()]
     .sort((a, b) => a.number - b.number)
     .map((question) => {
-      if (!question.correctAnswer && globalAnswerKey[question.number]) {
+      if (globalAnswerKey[question.number]) {
         question.correctAnswer = globalAnswerKey[question.number];
-      }
-      if (question.type === 'multiple_choice' && !question.correctAnswer) {
+      } else if (question.type === 'multiple_choice' && !question.correctAnswer) {
         question.correctAnswer = 'A';
       }
       return question;
