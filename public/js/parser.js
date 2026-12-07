@@ -1,4 +1,17 @@
 import { escapeHtml, normalizeMathText, compressImageToWebp } from './ui-helpers.js';
+import {
+  parseDocxBlob as parseDocxBlobModule,
+  parseStructuredExamLines as parseStructuredDocxLines,
+  parseGoogleDocsUrl as parseGoogleDocsUrlModule
+} from './docx-parser.js';
+
+function parseStructuredExamLinesLegacy(rawLines, imageTokenMap = new Map()) {
+  return parseStructuredDocxLines(rawLines, imageTokenMap);
+}
+
+export async function parseGoogleDocsUrl(url, optionsOrProgress = () => {}) {
+  return parseGoogleDocsUrlModule(url, optionsOrProgress);
+}
 
 /**
  * Bộ nhớ đệm danh sách model khả dụng theo từng API Key trong phiên làm việc
@@ -383,9 +396,17 @@ export async function parseQuizFile(file, options = {}) {
 
   if (ext === 'docx') {
     onProgress('Đang giải nén cấu trúc XML & công thức Toán OMML từ file Word...', 15);
-    const questions = await parseDocxBlob(file, onProgress);
+    const docxResult = await parseDocxBlobModule(file, {
+      onProgress,
+      geminiApiKey: options.geminiApiKey || '',
+      skipExplanation: Boolean(options.skipExplanation)
+    });
     onProgress('Hoàn tất bóc tách file Word (.docx)!', 100);
-    return { questions, pdfPages: [] };
+    return {
+      questions: docxResult.questions,
+      pdfPages: [],
+      warnings: docxResult.warnings || []
+    };
   }
 
   if (ext === 'pdf') {
@@ -510,7 +531,7 @@ export function parseQuizContent(rawContent, format = 'txt') {
  * Tải và bóc tách trực tiếp đề thi từ link chia sẻ Google Docs
  * Ưu tiên tải bản xuất .docx để giữ nguyên 100% phương trình Toán và hình vẽ.
  */
-export async function parseGoogleDocsUrl(url, onProgress = () => {}) {
+async function parseGoogleDocsUrlLegacy(url, onProgress = () => {}) {
   const match = String(url || '').match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
   if (!match) {
     throw new Error('Link Google Docs không hợp lệ. Hãy dán link dạng https://docs.google.com/document/d/...');
@@ -1926,7 +1947,7 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
           });
         }
       } catch (error) {
-        console.warn(`Quét bổ sung trang ${pageNumber} lỗi:`, error);
+        console.warn(`Quét bổ sung trang ${inspectors[0]?.pageNumber || '?'} lỗi:`, error);
       }
     });
   }

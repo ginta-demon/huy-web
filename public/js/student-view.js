@@ -118,28 +118,6 @@ function updateExamProgressUi(container) {
     dot.classList.toggle('is-answered', isAnswered);
   });
 
-  container.querySelectorAll('[data-tracker-selected]').forEach((selectedEl) => {
-    const questionIndex = Number(selectedEl.dataset.trackerSelected);
-    const question = questions[questionIndex];
-    if (!question) return;
-    const value = studentSession.answers?.[question.id];
-    let selectedText = 'Chưa làm';
-    if (question.type === 'multiple_choice' && value) selectedText = `Đã chọn ${String(value).toUpperCase()}`;
-    else if (question.type === 'true_false' && value && typeof value === 'object') {
-      selectedText = Object.keys(value).length
-        ? Object.entries(value).map(([key, answer]) => `${key.toUpper}:${answer ? 'Đúng' : 'Sai'}`).join(' · ')
-        : 'Chưa làm';
-    } else if (value !== undefined && value !== null && String(value).trim()) selectedText = `Đã nhập: ${String(value).trim()}`;
-    selectedEl.textContent = selectedText;
-  });
-
-  container.querySelectorAll('[data-tracker-option]').forEach((optionEl) => {
-    const questionIndex = Number(optionEl.dataset.trackerOption);
-    const question = questions[questionIndex];
-    if (!question) return;
-    const selected = studentSession.answers?.[question.id];
-    optionEl.classList.toggle('is-selected', String(selected || '').toUpperCase() === optionEl.dataset.answer);
-  });
 }
 
 /**
@@ -445,46 +423,6 @@ async function renderExamListScreen(container) {
   });
 }
 
-function renderExamTrackerOptions(questions) {
-  return questions.map((question, index) => {
-    if (question.type !== 'multiple_choice' || !Array.isArray(question.options)) {
-      return `
-        <div class="exam-tracker-question" data-tracker-question="${index}">
-          <button type="button" class="exam-tracker-jump" data-jump-question="${index}">
-            Câu ${index + 1}
-          </button>
-          <span class="exam-tracker-selected" data-tracker-selected="${index}">Chưa làm</span>
-        </div>
-      `;
-    }
-
-    const options = ['A', 'B', 'C', 'D'].map((letter, optionIndex) => {
-      const text = String(question.options?.[optionIndex] || '').trim();
-      const isLong = text.replace(/\$[^$]+\$/g, '').length > 20;
-      return `
-        <button type="button"
-          class="exam-tracker-option${isLong ? ' is-long' : ''}"
-          data-tracker-option="${index}"
-          data-answer="${letter}"
-          title="${escapeHtml(text)}">
-          <strong>${letter}</strong>
-          <span>${formatRichQuestionHtml(text)}</span>
-        </button>
-      `;
-    }).join('');
-
-    return `
-      <div class="exam-tracker-question" data-tracker-question="${index}">
-        <button type="button" class="exam-tracker-jump" data-jump-question="${index}">
-          Câu ${index + 1}
-        </button>
-        <span class="exam-tracker-selected" data-tracker-selected="${index}">Chưa làm</span>
-        <div class="exam-tracker-options">${options}</div>
-      </div>
-    `;
-  }).join('');
-}
-
 function renderExamTakingScreen(container) {
   const exam = studentSession.activeExam;
   const questions = exam.questions || [];
@@ -525,9 +463,6 @@ function renderExamTakingScreen(container) {
                 </button>
               `).join('')}
             </div>
-            <div class="exam-tracker-list" aria-label="Danh sách đáp án">
-              ${renderExamTrackerOptions(questions)}
-            </div>
           </div>
         </aside>
       </div>
@@ -548,20 +483,6 @@ function renderExamTakingScreen(container) {
       const index = Number(button.dataset.jumpQuestion);
       const card = qListEl.querySelectorAll('.card')[index];
       card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  });
-
-  container.querySelectorAll('[data-tracker-option]').forEach((optionEl) => {
-    optionEl.addEventListener('click', () => {
-      const questionIndex = Number(optionEl.dataset.trackerOption);
-      const question = questions[questionIndex];
-      if (!question) return;
-      const radio = [...qListEl.querySelectorAll('.stu-mc-radio')]
-        .find((item) => item.dataset.qid === question.id && item.value === optionEl.dataset.answer);
-      if (radio) {
-        radio.checked = true;
-        radio.dispatchEvent(new Event('change', { bubbles: true }));
-      }
     });
   });
 
