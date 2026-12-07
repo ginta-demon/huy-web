@@ -21,6 +21,28 @@ let studentSession = {
 };
 
 const STUDENT_DRAFT_PREFIX = 'huyquiz_answer_draft_v1_';
+const STUDENT_RESULT_PREFIX = 'huyquiz_result_v1_';
+
+function saveStudentResult(examId, payload) {
+  if (!examId) return;
+  try {
+    localStorage.setItem(`${STUDENT_RESULT_PREFIX}${examId}`, JSON.stringify({
+      ...payload,
+      savedAt: Date.now()
+    }));
+  } catch {
+    // Không chặn nộp bài nếu localStorage đầy hoặc bị chặn.
+  }
+}
+
+function loadStudentResult(examId) {
+  if (!examId) return null;
+  try {
+    return JSON.parse(localStorage.getItem(`${STUDENT_RESULT_PREFIX}${examId}`) || 'null');
+  } catch {
+    return null;
+  }
+}
 
 function saveStudentDraft(examId) {
   if (!examId) return;
@@ -192,6 +214,61 @@ export function gradeQuestion(question, userAnswer) {
 
 export async function renderStudentPortal(container) {
   stopActiveTimer();
+  const hash = window.location.hash || '';
+  const takingMatch = hash.match(/^#student-exam=(.+)$/);
+  const resultMatch = hash.match(/^#exam-result=(.+)$/);
+
+  if (resultMatch) {
+    const examId = decodeURIComponent(resultMatch[1]);
+    const savedResult = loadStudentResult(examId);
+    if (savedResult) {
+      const fullExam = await getExamById(examId);
+      if (fullExam) {
+        studentSession = {
+          view: 'result',
+          activeExam: { ...fullExam, showSolutionAfterSubmit: savedResult.showSolutionAfterSubmit !== undefined
+            ? savedResult.showSolutionAfterSubmit
+            : fullExam.showSolutionAfterSubmit },
+          studentName: savedResult.studentName || '',
+          studentClass: savedResult.studentClass || '',
+          answers: savedResult.answers || {},
+          remainingSeconds: savedResult.remainingSeconds || 0,
+          elapsedSeconds: savedResult.durationSeconds || 0,
+          timerId: null,
+          resultSummary: savedResult.resultSummary
+        };
+        renderExamResultScreen(container);
+        return;
+      }
+    }
+  }
+
+  if (takingMatch) {
+    const examId = decodeURIComponent(takingMatch[1]);
+    const fullExam = await getExamById(examId);
+    const draft = loadStudentDraft(examId);
+    if (fullExam && draft) {
+      const questions = fullExam.shuffleQuestions
+        ? [...(fullExam.questions || [])].sort(() => Math.random() - 0.5)
+        : [...(fullExam.questions || [])];
+      studentSession = {
+        view: 'taking',
+        activeExam: { ...fullExam, questions },
+        studentName: draft.studentName || '',
+        studentClass: draft.studentClass || '',
+        answers: draft.answers && typeof draft.answers === 'object' ? draft.answers : {},
+        remainingSeconds: draft.remainingSeconds !== undefined
+          ? draft.remainingSeconds
+          : (Number(fullExam.durationMinutes) || 60) * 60,
+        elapsedSeconds: draft.elapsedSeconds || 0,
+        timerId: null,
+        resultSummary: null
+      };
+      renderExamTakingScreen(container);
+      return;
+    }
+  }
+
   if (studentSession.view === 'taking' && studentSession.activeExam) {
     renderExamTakingScreen(container);
     return;
@@ -249,9 +326,11 @@ async function renderExamListScreen(container) {
                   <span>📋 <strong>${(ex.questions || []).length}</strong> câu hỏi</span>
                   <span>⏱️ <strong>${ex.durationMinutes || 60}</strong> phút</span>
                 </div>
-                <button type="button" class="btn btn-primary" style="width:100%;" data-start-exam="${escapeHtml(ex.id)}">
-                  Bắt đầu làm bài →
-                </button>
+                ${loadStudentResult(ex.id)
+                  ? `<button type="button" class="btn btn-outline" style="width:100%; margin-bottom:0.5rem;" data-view-result="${escapeHtml(ex.id)}">📊 Xem lại kết quả đã lưu</button>
+                     <button type="button" class="btn btn-primary" style="width:100%;" data-start-exam="${escapeHtml(ex.id)}">Làm lại đề thi →</button>`
+                  : `<button type="button" class="btn btn-primary" style="width:100%;" data-start-exam="${escapeHtml(ex.id)}">Bắt đầu làm bài →</button>`
+                }
               </div>
             </div>
           `
@@ -281,6 +360,13 @@ async function renderExamListScreen(container) {
 
   let pendingExamId = null;
   const startDialog = container.querySelector('#start-exam-dialog');
+
+  container.querySelectorAll('[data-view-result]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      window.location.hash = `exam-result=${encodeURIComponent(btn.dataset.viewResult)}`;
+      renderStudentPortal(container);
+    });
+  });
 
   container.querySelectorAll('[data-start-exam]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -331,6 +417,7 @@ async function renderExamListScreen(container) {
       resultSummary: null
     };
 
+    window.location.hash = `student-exam=${encodeURIComponent(pendingExamId)}`;
     renderExamTakingScreen(container);
   });
 }
@@ -474,6 +561,7 @@ function renderExamTakingScreen(container) {
     saveStudentDraft(exam.id);
     studentSession.view = 'list';
     studentSession.activeExam = null;
+    window.location.hash = 'student';
     renderStudentPortal(container);
   });
 }
@@ -606,7 +694,17 @@ async function finalizeExamSubmission(container) {
     durationSeconds: studentSession.elapsedSeconds,
     perQuestionResults
   };
+  saveStudentResult(exam.id, {
+    studentName: studentSession.studentName,
+    studentClass: studentSession.studentClass,
+    answers: studentSession.answers,
+    remainingSeconds: studentSession.remainingSeconds,
+    durationSeconds: studentSession.elapsedSeconds,
+    showSolutionAfterSubmit: exam.showSolutionAfterSubmit !== false,
+    resultSummary: studentSession.resultSummary
+  });
   studentSession.view = 'result';
+  window.location.hash = `exam-result=${encodeURIComponent(exam.id)}`;
   renderExamResultScreen(container);
 }
 
@@ -749,6 +847,7 @@ function renderExamResultScreen(container) {
     studentSession.view = 'list';
     studentSession.activeExam = null;
     studentSession.resultSummary = null;
+    window.location.hash = 'student';
     renderStudentPortal(container);
   });
 }
