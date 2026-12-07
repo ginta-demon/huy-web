@@ -690,6 +690,7 @@ function renderExamResultScreen(container) {
                 .map((item, idx) => {
                   const q = item.question;
                   const safeImg = sanitizeImageUrl(q.imageUrl || '');
+                  const safeExpImg = sanitizeImageUrl(q.explanationImageUrl || '');
                   const badgeColor =
                     item.isCorrect === true
                       ? '#16a34a'
@@ -720,10 +721,17 @@ function renderExamResultScreen(container) {
                         }
                       </div>
                       ${
-                        q.explanation
+                        q.explanation || safeExpImg
                           ? `<div style="padding:0.75rem; border-radius:8px; background:#ecfdf5; border:1px solid #a7f3d0; font-size:0.92rem; line-height:1.6;">
                               <strong style="color:#065f46;">💡 Lời giải chi tiết:</strong>
-                              <div style="margin-top:0.25rem;">${formatRichQuestionHtml(q.explanation)}</div>
+                              ${q.explanation ? `<div style="margin-top:0.25rem;">${formatRichQuestionHtml(q.explanation)}</div>` : ''}
+                              ${
+                                safeExpImg
+                                  ? `<div class="question-figure" style="margin-top:0.5rem;">
+                                      <img src="${safeExpImg}" alt="Hình minh họa lời giải câu ${idx + 1}" loading="lazy">
+                                    </div>`
+                                  : ''
+                              }
                             </div>`
                           : ''
                       }
