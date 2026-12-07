@@ -104,6 +104,7 @@
       opacity: 0.35;
       transform: scale(0.82);
     }
+  }
 
     .exam-progress-card {
       border: 1px solid #bfdbfe;
@@ -118,8 +119,16 @@
 
     .exam-progress-sidebar {
       position: sticky;
-      top: 9.5rem;
+      top: 7.5rem;
       z-index: 29;
+      justify-self: stretch;
+    }
+
+    .exam-progress-card {
+      width: 100%;
+      box-sizing: border-box;
+      max-height: calc(100vh - 9rem);
+      overflow-y: auto;
     }
 
     .exam-progress-track {

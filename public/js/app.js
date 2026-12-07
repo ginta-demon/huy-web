@@ -3,7 +3,7 @@ import { renderStudentPortal } from './student-view.js';
 import { renderAdminPortal } from './admin-view.js';
 import { escapeHtml } from './ui-helpers.js';
 
-export const APP_VERSION = '1.1.19';
+export const APP_VERSION = '1.1.20';
 
 function getMainContainer() {
   return (
