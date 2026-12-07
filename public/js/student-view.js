@@ -445,46 +445,6 @@ async function renderExamListScreen(container) {
   });
 }
 
-function renderExamTrackerOptions(questions) {
-  return questions.map((question, index) => {
-    if (question.type !== 'multiple_choice' || !Array.isArray(question.options)) {
-      return `
-        <div class="exam-tracker-question" data-tracker-question="${index}">
-          <button type="button" class="exam-tracker-jump" data-jump-question="${index}">
-            Câu ${index + 1}
-          </button>
-          <span class="exam-tracker-selected" data-tracker-selected="${index}">Chưa làm</span>
-        </div>
-      `;
-    }
-
-    const options = ['A', 'B', 'C', 'D'].map((letter, optionIndex) => {
-      const text = String(question.options?.[optionIndex] || '').trim();
-      const isLong = text.replace(/\$[^$]+\$/g, '').length > 20;
-      return `
-        <button type="button"
-          class="exam-tracker-option${isLong ? ' is-long' : ''}"
-          data-tracker-option="${index}"
-          data-answer="${letter}"
-          title="${escapeHtml(text)}">
-          <strong>${letter}</strong>
-          <span>${formatRichQuestionHtml(text)}</span>
-        </button>
-      `;
-    }).join('');
-
-    return `
-      <div class="exam-tracker-question" data-tracker-question="${index}">
-        <button type="button" class="exam-tracker-jump" data-jump-question="${index}">
-          Câu ${index + 1}
-        </button>
-        <span class="exam-tracker-selected" data-tracker-selected="${index}">Chưa làm</span>
-        <div class="exam-tracker-options">${options}</div>
-      </div>
-    `;
-  }).join('');
-}
-
 function renderExamTakingScreen(container) {
   const exam = studentSession.activeExam;
   const questions = exam.questions || [];
@@ -513,10 +473,12 @@ function renderExamTakingScreen(container) {
         </div>
         <aside class="exam-progress-sidebar">
           <div class="card exam-progress-card" id="exam-progress-card">
-            <strong id="exam-progress-text">Đã làm: 0/${questions.length} câu</strong>
-            <div class="muted" id="exam-progress-remaining" style="font-size:0.82rem;">Còn ${questions.length} câu</div>
-            <div class="exam-progress-track" aria-hidden="true" style="margin-top:0.55rem;">
-              <div id="exam-progress-bar" class="exam-progress-bar"></div>
+            <div class="exam-progress-summary">
+              <strong id="exam-progress-text">Đã làm: 0/${questions.length} câu</strong>
+              <div class="muted" id="exam-progress-remaining" style="font-size:0.82rem;">Còn ${questions.length} câu</div>
+              <div class="exam-progress-track" aria-hidden="true" style="margin-top:0.55rem;">
+                <div id="exam-progress-bar" class="exam-progress-bar"></div>
+              </div>
             </div>
             <div class="exam-question-nav" aria-label="Bảng điều hướng câu hỏi">
               ${questions.map((_, index) => `
@@ -524,9 +486,6 @@ function renderExamTakingScreen(container) {
                   ${index + 1}
                 </button>
               `).join('')}
-            </div>
-            <div class="exam-tracker-list" aria-label="Danh sách đáp án">
-              ${renderExamTrackerOptions(questions)}
             </div>
           </div>
         </aside>
