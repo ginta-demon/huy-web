@@ -28,7 +28,9 @@ export function formatRichQuestionHtml(rawText) {
     }
   );
 
-  text = escapeHtml(text).replace(/\n/g, '<br>');
+  text = escapeHtml(text)
+    .replace(/\*\*([^*\n$]+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
 
   preservedTables.forEach((tblHtml, idx) => {
     text = text.replace(`@@SAFE_MATH_TABLE_${idx}@@`, tblHtml);
