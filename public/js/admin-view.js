@@ -649,10 +649,6 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
         onProgress: (statusText, pct) => updateProgressBar(statusText, pct)
       });
 
-      if (Array.isArray(result?.warnings)) {
-        result.warnings.forEach((warning) => showToast(warning, 'info'));
-      }
-
       const importedQuestions = Array.isArray(result) ? result : result.questions || [];
       if (result?.pdfPages?.length) {
         adminState.pdfPages = result.pdfPages;
@@ -702,11 +698,7 @@ function renderEditorTab(tabContainer, rootContainer, admin) {
     addImportLeaveWarning(tabContainer, 'Google Docs');
     try {
       updateProgressBar('Đang kết nối tới Google Docs...', 15);
-      const result = await parseGoogleDocsUrl(url, {
-        geminiApiKey: localStorage.getItem(GEMINI_KEY_STORAGE) || '',
-        skipExplanation: tabContainer.querySelector('#import-skip-solution')?.checked ?? false,
-        onProgress: (msg, pct) => updateProgressBar(msg, pct)
-      });
+      const result = await parseGoogleDocsUrl(url, (msg, pct) => updateProgressBar(msg, pct));
       const qs = Array.isArray(result) ? result : result.questions || [];
       if (!qs.length) {
         showToast('Không trích xuất được câu hỏi. Hãy kiểm tra quyền chia sẻ Công khai.', 'error');
