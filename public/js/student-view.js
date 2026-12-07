@@ -341,24 +341,6 @@ function renderExamTakingScreen(container) {
 
   container.innerHTML = `
     <div class="stack">
-      <div class="card exam-progress-card" id="exam-progress-card">
-        <div class="row-between" style="gap:0.75rem; flex-wrap:wrap;">
-          <div>
-            <strong id="exam-progress-text">Đã làm: 0/${questions.length} câu</strong>
-            <div class="muted" id="exam-progress-remaining" style="font-size:0.82rem;">Còn ${questions.length} câu</div>
-          </div>
-          <div class="exam-progress-track" aria-hidden="true">
-            <div id="exam-progress-bar" class="exam-progress-bar"></div>
-          </div>
-        </div>
-        <div class="exam-question-nav" aria-label="Bảng điều hướng câu hỏi">
-          ${questions.map((_, index) => `
-            <button type="button" class="exam-progress-dot" data-progress-question="${index}" data-jump-question="${index}">
-              ${index + 1}
-            </button>
-          `).join('')}
-        </div>
-      </div>
       <div class="card row-between" style="position:sticky; top:64px; z-index:30; background:#ffffff; border:2px solid #bfdbfe; flex-wrap:wrap; gap:0.75rem;">
         <div>
           <h2 style="margin:0; font-size:1.15rem;">${escapeHtml(exam.title)}</h2>
@@ -375,10 +357,26 @@ function renderExamTakingScreen(container) {
         </div>
       </div>
 
-      <div style="display:grid; grid-template-columns:1fr; gap:1.25rem;">
+      <div class="exam-taking-layout">
         <div class="stack" id="student-questions-list">
           ${questions.map((q, idx) => renderSingleStudentQuestionHtml(q, idx)).join('')}
         </div>
+        <aside class="exam-progress-sidebar">
+          <div class="card exam-progress-card" id="exam-progress-card">
+            <strong id="exam-progress-text">Đã làm: 0/${questions.length} câu</strong>
+            <div class="muted" id="exam-progress-remaining" style="font-size:0.82rem;">Còn ${questions.length} câu</div>
+            <div class="exam-progress-track" aria-hidden="true" style="margin-top:0.55rem;">
+              <div id="exam-progress-bar" class="exam-progress-bar"></div>
+            </div>
+            <div class="exam-question-nav" aria-label="Bảng điều hướng câu hỏi">
+              ${questions.map((_, index) => `
+                <button type="button" class="exam-progress-dot" data-progress-question="${index}" data-jump-question="${index}">
+                  ${index + 1}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </aside>
       </div>
 
       <div class="card row-between" style="flex-wrap:wrap; gap:0.75rem;">
