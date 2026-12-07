@@ -54,6 +54,12 @@ function stripQuestionNumberPrefix(text = '') {
     .trim();
 }
 
+function stripOptionPrefix(optText) {
+  return String(optText || '')
+    .replace(/^\s*(?:\*\*|__)?[A-D]\s*[.:)]\s*(?:\*\*|__)?\s*/i, '')
+    .trim();
+}
+
 function ensureOptionMath(rawOption) {
   const option = stripOptionPrefix(normalizeMathText(rawOption));
   if (!option || option.includes('$')) return option;
@@ -384,19 +390,15 @@ export async function parseQuizFile(file, options = {}) {
 
   if (ext === 'pdf') {
     if (options.geminiApiKey && options.geminiApiKey.trim()) {
-      try {
-        const visionResult = await parsePdfWithVisionAI(
-          file,
-          options.geminiApiKey.trim(),
-          onProgress,
-          { fastMode: options.fastMode !== false, skipExplanation: Boolean(options.skipExplanation) }
-        );
-        onProgress('Hoàn tất trích xuất PDF bằng AI Vision toàn trang.', 100);
-        return visionResult;
-      } catch (aiError) {
-        console.warn('Full PDF Vision failed, falling back to local PDF parser:', aiError);
-        onProgress('AI Vision không hoàn tất. Đang giữ bản đọc cục bộ dự phòng...', 92);
-      }
+      return await parsePdfWithVisionAI(
+        file,
+        options.geminiApiKey.trim(),
+        onProgress,
+        {
+          fastMode: options.fastMode !== false,
+          skipExplanation: Boolean(options.skipExplanation)
+        }
+      );
     }
 
     const localResult = await parsePdfLocalSpatial(file, onProgress);
@@ -1724,7 +1726,8 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
 
   let completedBatches = 0;
   onProgress(`Đã lọc còn ${activePages.length}/${totalPages} trang đề. Đang chạy AI Vision song song...`, 12);
-  const batchResults = await runWithConcurrency(visionBatches, 2, async (batch) => {
+  const batchResults = await runWithConcurrency(visionBatches, 1, async (batch, idx) => {
+    if (idx > 0) await sleep(1500);
     const base64Images = await Promise.all(batch.pages.map((page) => page.getAiBase64()));
     const parts = base64Images.map((base64) => ({
       inlineData: { mimeType: 'image/jpeg', data: base64 }
@@ -1857,7 +1860,8 @@ async function parsePdfWithVisionAI(pdfFile, apiKey, onProgress = () => {}, opts
       missingByPair.get(pairKey).numbers.push(number);
     }
     onProgress(`Đang quét bù & ghép đủ ${missingNumbers.length} câu bị sót/vắt trang...`, 90);
-    await runWithConcurrency([...missingByPair.values()], 2, async ({ inspectors, numbers }) => {
+    await runWithConcurrency([...missingByPair.values()], 1, async ({ inspectors, numbers }, idx) => {
+      if (idx > 0) await sleep(1500);
       if (!inspectors.length) return;
       try {
         const base64Images = await Promise.all(inspectors.map((inspector) => inspector.getAiBase64()));
